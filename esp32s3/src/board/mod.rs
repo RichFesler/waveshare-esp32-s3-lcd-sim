@@ -19,6 +19,7 @@ pub mod waveshare_amoled175;
 pub mod waveshare_amoled18;
 pub mod waveshare_cam;
 pub mod waveshare_lcd4b;
+pub mod waveshare_lcd147;
 
 pub use atech14::*;
 pub use stopwatch::*;
@@ -34,6 +35,7 @@ pub fn make_board(name: &str) -> Option<Board> {
         "none" | "bare" => Some(Box::new(NoBoard)),
         "cardputer-adv" | "m5stack-cardputer-adv" => Some(Box::new(cardputer_adv::CardputerAdv::new())),
         "stopwatch" | "m5stack-stopwatch" => Some(Box::new(StopWatch::new())),
+        waveshare_lcd147::KEY => Some(Box::new(waveshare_lcd147::WaveshareLcd147)),
         "waveshare-cam" | "waveshare" => Some(Box::new(WaveshareCam::new())),
         "waveshare-lcd4b" | "lcd4b" => Some(Box::new(WaveshareLcd4b::new())),
         "waveshare-amoled18-v2" | "amoled18-v2" => Some(Box::new(WaveshareAmoled18V2::new())),

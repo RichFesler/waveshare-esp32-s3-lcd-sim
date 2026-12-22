@@ -721,3 +721,19 @@ fn wroom32_defaults_to_4mb_flash_no_psram_and_rejects_nonzero_psram() {
     }
     assert_eq!(validate_esp32_psram("none", 4), Ok(4 << 20));
 }
+
+#[test]
+fn waveshare_lcd147_memory_and_independent_overrides() {
+    let key = "waveshare-esp32-s3-lcd-1.47";
+    for (extra, flash, psram) in [
+        (&[][..], 16, 8),
+        (&["--flash-mb", "8"], 8, 8),
+        (&["--psram-mb", "2"], 16, 2),
+    ] {
+        let args = ["esp32sim", "--board", key].iter().chain(extra).map(|s| s.to_string()).collect::<Vec<_>>();
+        let m = setup_s3(&parse(&args, "esp32s3"));
+        assert_eq!(m.bus.board.name(), key);
+        assert_eq!((m.bus.flash.len(), m.bus.psram.len()), (flash << 20, psram << 20));
+    }
+    assert!(esp32s3::board::make_board("waveshare-esp32-s3-lcd-1.47b").is_none());
+}
