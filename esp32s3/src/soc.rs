@@ -204,6 +204,7 @@ impl esp_soc::SocBus for SocBus {
         self.cancel_spi2_timing();
         let cause = self.periph.rtc.reset_cause;
         let mut old = std::mem::replace(&mut self.periph, periph::Peripherals::new(mac));
+        let was_sw_reset = old.rtc.sw_reset;
         let sd_base = old.sd_cycle_base + old.clock_cycles();
         let p = &mut self.periph;
         // The host AP and network survive a guest reboot; only the MAC and relay queues reset.
@@ -238,7 +239,8 @@ impl esp_soc::SocBus for SocBus {
         self.invalidate_tlb();
         self.reset_approximate_cache();
         self.board.guest_reset(self.cycles, cause);
-        self.attach_board_devices();
+        self.reattach_board_devices();
+        if cause == esp_periph::RST_POWERON && !was_sw_reset { self.sample_boot_button(); }
         self.refresh_tick_budget();
         self.irq_dirty = true;
         for area in self.debug.iter() { esp_periph::Dispatch::debug(&mut self.periph, area, true); }
@@ -246,7 +248,11 @@ impl esp_soc::SocBus for SocBus {
         cause
     }
     fn sw_reset(&self) -> bool { self.periph.rtc.sw_reset }
-    fn request_reset(&mut self, cause: u32) { self.periph.rtc.sw_reset = true; self.periph.rtc.reset_cause = cause; }
+    fn request_reset(&mut self, cause: u32) {
+        if cause == esp_periph::RST_POWERON { self.sample_boot_button(); }
+        self.periph.rtc.sw_reset = true;
+        self.periph.rtc.reset_cause = cause;
+    }
     fn reset_cause(&self) -> u32 { self.periph.rtc.reset_cause }
     fn last_fault(&self) -> Option<(u32, bool)> { self.last_fault }
     fn console_take(&mut self) -> [Vec<u8>; 4] {
@@ -275,10 +281,19 @@ impl esp_soc::SocBus for SocBus {
         ((1..=20).contains(&pin)).then(|| self.periph.rtc.analog.observation(pin))
     }
     fn gpio_release_input(&mut self, pin: u8) {
+        if self.board.boot_button().is_some_and(|(boot, _)| boot == pin) {
+            self.gpio_set_input(pin, true);
+            return;
+        }
         self.irq_dirty |= esp_soc::gpio::release_and_report(&mut self.periph.gpio, &mut self.gpio_events, self.cycles, pin);
         self.refresh_tick_budget();
     }
     fn gpio_set_input(&mut self, pin: u8, level: bool) {
+        self.board.host_gpio_input(pin, level);
+        if self.board.boot_button().is_some_and(|(boot, _)| boot == pin) {
+            self.strap_override = false;
+            if self.cycles == 0 && !self.periph.rtc.sw_reset { self.sample_boot_button(); }
+        }
         self.irq_dirty |= self.periph.gpio.set_input(pin, level);
         // Host edges queue PCNT work without going through the MMIO refresh hook.
         // Recompute the threshold without dropping cycles already pending.
@@ -298,7 +313,7 @@ impl esp_soc::SocBus for SocBus {
         self.rebuild_page_table();
         Ok(())
     }
-    fn set_strap(&mut self, v: u32) { self.periph.gpio.strap = v; }
+    fn set_strap(&mut self, v: u32) { self.strap_override = true; self.periph.gpio.strap = v; }
     fn set_reset_cause(&mut self, c: u32) { self.periph.rtc.ram.write(0x38, c | (c << 6)); }
     fn report(&self) -> String {
         let p = &self.periph;

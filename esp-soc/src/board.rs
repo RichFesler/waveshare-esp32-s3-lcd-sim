@@ -222,6 +222,10 @@ pub trait BoardModel {
     /// `0x51` brightness value). Boards whose panel is a CO5300 have it; others return None.
     /// Appended to preserve the existing board vtable's hot-call offsets.
     fn display_state(&self) -> Option<(bool, bool, u8)> { None }
+    /// Active-low BOOT strapping button: `(gpio_pin, pressed)`.
+    fn boot_button(&self) -> Option<(u8, bool)> { None }
+    /// Host-driven input edge (script `gpio`/`press`/`release` or test harness).
+    fn host_gpio_input(&mut self, _pin: u8, _high: bool) {}
 }
 
 pub type Board = Box<dyn BoardModel>;

@@ -2,11 +2,12 @@
 //! Wiring from https://docs.waveshare.com/ESP32-S3-LCD-1.47/Resources-And-Documents
 //! and the vendor ESP-IDF example.
 //! ST7789 172x320 IPS display (active-high LEDC/GPIO backlight on GPIO 48) reuses
-//! `esp_soc::devices::DcsPanel` and `SpiBitBang`. RESET goes to EN, not a GPIO;
-//! LCD_RST (GPIO 39) resets only the panel.
-//! RGB LED, buttons, and SDMMC remain unattached until later milestones.
+//! `esp_soc::devices::DcsPanel` and `SpiBitBang`. Single WS2812B-0807 RGB LED on GPIO 38
+//! reuses `esp_soc::devices::Ws2812Chain` via RMT. BOOT button grounds GPIO 0 (active low);
+//! RESET goes to EN, not a GPIO. LCD_RST (GPIO 39) resets only the panel.
+//! SDMMC remains unattached until later milestones.
 use esp_soc::board::{BoardModel, SpiPins, VirtualCycle};
-use esp_soc::devices::{DcsPanel, SpiBitBang};
+use esp_soc::devices::{DcsPanel, SpiBitBang, Ws2812Chain};
 
 pub const KEY: &str = "waveshare-esp32-s3-lcd-1.47";
 pub const FLASH_MIB: usize = 16;
@@ -69,8 +70,11 @@ pub fn lcd_visible(p: &DcsPanel, reset: bool, light: u16) -> Vec<u16> {
 pub struct WaveshareLcd147 {
     /// ST7789 controller (240x320 GRAM); `lcd_visible` renders the 172x320 glass.
     pub panel: DcsPanel,
+    /// Single WS2812B-0807 RGB LED on GPIO 38 (24-bit GRB, MSB first).
+    pub led: Ws2812Chain,
     spi: SpiBitBang,
     reset: bool,
+    boot_down: bool,
     /// Active-high GPIO backlight level (0 off/undriven, `u16::MAX` high).
     gpio_light: u16,
     /// Active-high LEDC PWM backlight duty (`0..=65535`) when a running channel drives `LCD_BL`.
@@ -87,8 +91,10 @@ impl WaveshareLcd147 {
     pub fn new() -> Self {
         Self {
             panel: DcsPanel::st7789(),
+            led: Ws2812Chain::new(1),
             spi: SpiBitBang::new(LCD_SCLK, LCD_MOSI, LCD_CS),
             reset: false,
+            boot_down: false,
             gpio_light: 0,
             pwm_light: None,
             version: 0,
@@ -141,6 +147,51 @@ impl BoardModel for WaveshareLcd147 {
     fn name(&self) -> &'static str { KEY }
     fn uses_gpio_edges(&self) -> bool { true }
     fn uses_spi_pins(&self) -> bool { true }
+
+    fn input_levels(&self) -> Vec<(u8, bool)> {
+        vec![(BOOT, !self.boot_down)]
+    }
+
+    fn boot_button(&self) -> Option<(u8, bool)> {
+        Some((BOOT, self.boot_down))
+    }
+
+    fn host_gpio_input(&mut self, pin: u8, high: bool) {
+        if pin == BOOT {
+            self.boot_down = !high;
+        }
+    }
+
+    fn named_pin(&self, name: &str) -> Option<u8> {
+        match name {
+            "boot" | "btn" | "btn1" => Some(BOOT),
+            _ => None,
+        }
+    }
+
+    fn guest_reset(&mut self, _cycle: VirtualCycle, _cause: u32) {
+        // MCU reset releases its own output drives (backlight, LCD_RST, CS), while the board
+        // remains powered: ST7789 GRAM and the latched WS2812B color survive until overwritten.
+        // A full power cycle constructs a fresh `WaveshareLcd147::new()`.
+        let prev_light = self.light();
+        self.pwm_light = None;
+        self.gpio_light = 0;
+        self.set_reset(false);
+        self.spi.pin(LCD_CS, true);
+        if self.light() != prev_light {
+            self.version = self.version.wrapping_add(1);
+        }
+    }
+
+    fn rmt_frame(&mut self, pin: u8, bits: &[bool]) {
+        if pin == RGB_DATA {
+            self.led.from_bits(bits);
+        }
+    }
+
+    fn leds(&self) -> Option<(&[[u8; 3]], u64)> {
+        Some((&self.led.leds, self.led.updates))
+    }
 
     fn gpio_changes(&mut self, changes: &[(u8, bool)]) {
         for &(pin, level) in changes {
@@ -224,9 +275,12 @@ impl BoardModel for WaveshareLcd147 {
     fn report(&self) -> String {
         let p = &self.panel;
         format!(
-            "[emu] waveshare-s3-lcd147: {} RAMWR, {} pixels, madctl={:#04x} colmod={:#04x} le={} inverted={} on={} sleeping={} reset={} resets={} light={}/65535 bbox={:?}; gpio events {}",
+            "[emu] waveshare-s3-lcd147: {} RAMWR, {} pixels, madctl={:#04x} colmod={:#04x} le={} inverted={} on={} sleeping={} reset={} resets={} light={}/65535 bbox={:?}; led {:?} ({} updates); boot={}; gpio events {}",
             p.frames, p.pixels_written, p.madctl, p.colmod, p.little_endian, p.inverted,
-            p.on, p.sleeping, self.reset, p.resets, self.light(), p.bbox(), self.gpio_events
+            p.on, p.sleeping, self.reset, p.resets, self.light(), p.bbox(),
+            self.led.leds[0], self.led.updates,
+            if self.boot_down { "pressed" } else { "released" },
+            self.gpio_events
         )
     }
 }

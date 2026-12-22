@@ -54,6 +54,7 @@ pub struct SocBus {
     pub periph: Peripherals,
     pub board: Board,
     uart_pins: bool,
+    pub(crate) strap_override: bool,
     pub cycles: u64,
     pub last_fault: Option<(u32, bool)>,
     pub spi2_dma_fault: Option<DmaDescriptorFault>,
@@ -194,7 +195,7 @@ impl SocBus {
             ble: Default::default(),
             sram: vec![0; SRAM_SIZE], irom: vec![0; (IROM_MASK_HIGH - IROM_MASK_LOW) as usize], drom: vec![0; (DROM_MASK_HIGH - DROM_MASK_LOW) as usize],
             rtc_fast: vec![0; 8192], rtc_slow: vec![0; 8192], flash: vec![0xff; flash_size], psram: vec![0; psram_size],
-            mmu: [MMU_INVALID; MMU_ENTRIES], periph: Peripherals::new(mac), board: Box::new(crate::board::Atech14::new()), uart_pins: false, cycles: 0, last_fault: None, spi2_dma_fault: None, irq_dirty: false, ena_latency: Default::default(), gpio_events: None, debug: Default::default(), board_edges: true,
+            mmu: [MMU_INVALID; MMU_ENTRIES], periph: Peripherals::new(mac), board: Box::new(crate::board::Atech14::new()), uart_pins: false, strap_override: false, cycles: 0, last_fault: None, spi2_dma_fault: None, irq_dirty: false, ena_latency: Default::default(), gpio_events: None, debug: Default::default(), board_edges: true,
             spi2_timing: false, spi2_scheduled: None, spi_tx_fifo: Default::default(), spi2_pins: None, spi3_dma_fault: None, spi3_pins: None,
             tlb: vec![TlbEntry::EMPTY; TLB_SIZE], page_ver: Vec::new(), ver_base: [0; 7], flash_epoch: BUS_EPOCHS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32, code_blk: Vec::new(), tick_pending: 0, tick_budget: 0, defer_mmio: false, mmio_deferred: false, vq_violations: 0,
             approximate_cache: None, approximate_cache_pending: 0, approximate_cache_fast_internal: false, approximate_cache_inline: false,
@@ -337,8 +338,25 @@ impl SocBus {
         for bus in &mut self.periph.i2c { bus.clear_devices(); }
     }
 
+    /// Sample a board's active-low BOOT button into `GPIO_STRAP_REG` (TRM §6.15):
+    /// bit 3 is GPIO0 (1 = flash boot, 0 = download), bit 2 is GPIO46 (0 = default pull-down).
+    /// Leaves boards without `boot_button()` and explicit `--strap` overrides untouched.
+    pub(crate) fn sample_boot_button(&mut self) {
+        if self.strap_override { return; }
+        if let Some((_, pressed)) = self.board.boot_button() {
+            let strap = &mut self.periph.gpio.strap;
+            *strap = (*strap & !0x0c) | if pressed { 0 } else { 8 };
+        }
+    }
+
     /// Attach fresh peripheral-side devices and restore the levels driven by the persistent board.
     pub fn attach_board_devices(&mut self) {
+        self.sample_boot_button();
+        self.reattach_board_devices();
+    }
+
+    /// Reattach peripheral-side devices without resampling boot straps (used across software reset).
+    pub(crate) fn reattach_board_devices(&mut self) {
         if self.board.uses_gpio_waveform() {
             self.board.gpio_waveform_at(self.cycles, esp_soc::pins::ChipPins::S3.routes(&self.periph.gpio, &self.periph.io_mux));
         }

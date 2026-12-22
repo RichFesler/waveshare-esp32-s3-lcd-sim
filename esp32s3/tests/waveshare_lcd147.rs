@@ -1,9 +1,11 @@
 //! M2 verification for the Waveshare ESP32-S3-LCD-1.47 ST7789 display wiring.
 use esp32s3::board::waveshare_lcd147::{
-    WaveshareLcd147, KEY, LCD_BL, LCD_COL_OFFSET, LCD_CS, LCD_DC, LCD_HEIGHT, LCD_MOSI, LCD_RST,
-    LCD_ROW_OFFSET, LCD_SCLK, LCD_WIDTH,
+    WaveshareLcd147, BOOT, KEY, LCD_BL, LCD_COL_OFFSET, LCD_CS, LCD_DC, LCD_HEIGHT, LCD_MOSI,
+    LCD_RST, LCD_ROW_OFFSET, LCD_SCLK, LCD_WIDTH, RGB_DATA,
 };
 use esp_soc::board::{BoardModel, SpiPins};
+use esp_soc::devices::Ws2812Chain;
+use esp_soc::SocBus as _;
 use emu_core::bus::Bus;
 
 const GPIO_OUT1_W1TS: u32 = 0x6000_4014;
@@ -388,4 +390,193 @@ fn bus_spi3_dma_spi2_bitbang_and_ledc_pwm_end_to_end() {
     b.flush_ticks();
     assert_eq!(px(&b.board.display().unwrap().2, 1, 0), (16 << 11) | (32 << 5) | 16);
     assert!(b.board.report().contains("waveshare-s3-lcd147:"));
+}
+
+fn grb_bits(rgb: [u8; 3]) -> Vec<bool> {
+    let bytes = [rgb[1], rgb[0], rgb[2]]; // GRB on the wire, MSB first
+    bytes.iter().flat_map(|&v| (0..8).map(move |i| v & (0x80 >> i) != 0)).collect()
+}
+
+#[test]
+fn ws2812_grb_colors_brightness_filtering_and_latch_timing() {
+    let mut b = WaveshareLcd147::new();
+    assert_eq!(b.leds(), Some((&[[0, 0, 0]][..], 0)));
+    assert_eq!(RGB_DATA, 38);
+
+    let mut expected_updates = 0u64;
+    for rgb in [
+        [255, 0, 0],   // red
+        [0, 255, 0],   // green
+        [0, 0, 255],   // blue
+        [0, 255, 255], // cyan
+        [255, 0, 255], // magenta
+        [255, 255, 0], // yellow
+        [255, 255, 255],
+        [1, 0, 0],
+        [16, 32, 64],
+        [128, 64, 32],
+        [0, 0, 0],
+    ] {
+        let mut frame = grb_bits(rgb);
+        frame.push(false); // trailing RMT reset low symbol ignored by 24-bit grouping
+        b.rmt_frame(RGB_DATA, &frame);
+        expected_updates += 1;
+        assert_eq!(b.leds(), Some((&[rgb][..], expected_updates)));
+    }
+
+    // Wrong pin, incomplete frame, and extra LED bits past LED 0.
+    b.rmt_frame(RGB_DATA - 1, &grb_bits([11, 22, 33]));
+    assert_eq!(b.leds(), Some((&[[0, 0, 0]][..], expected_updates)));
+    b.rmt_frame(RGB_DATA, &grb_bits([44, 55, 66])[..23]);
+    assert_eq!(b.leds(), Some((&[[0, 0, 0]][..], expected_updates)));
+    let mut two_leds = grb_bits([10, 20, 30]);
+    two_leds.extend(grb_bits([90, 80, 70]));
+    b.rmt_frame(RGB_DATA, &two_leds);
+    expected_updates += 1;
+    assert_eq!(b.leds(), Some((&[[10, 20, 30]][..], expected_updates)));
+
+    // Latch timing via upstream Ws2812Chain GPIO decoder at S3 CPU clock (240 MHz).
+    let hz = esp32s3::periph::CPU_HZ as u32;
+    let mut chain = Ws2812Chain::new(1).with_gpio_clock(hz);
+    let cyc = |ns: u64| ns * u64::from(hz) / 1_000_000_000;
+    let mut t = 0u64;
+    for bit in grb_bits([0xaa, 0x55, 0x0f]) {
+        chain.gpio_drive(t, true, true);
+        t += cyc(if bit { 900 } else { 300 });
+        chain.gpio_drive(t, true, false);
+        t += cyc(if bit { 300 } else { 900 });
+    }
+    let latch = chain.gpio_deadline().unwrap();
+    chain.advance_gpio(latch - 1);
+    assert_eq!(chain.updates, 0, "must not latch before 50 us reset low");
+    chain.advance_gpio(latch);
+    assert_eq!((chain.leds[0], chain.updates), ([0xaa, 0x55, 0x0f], 1));
+
+    // LCD_RST (GPIO 39) resets only the ST7789 panel, not the WS2812 LED.
+    b.gpio_changes(&[(LCD_RST, false), (LCD_RST, true)]);
+    assert_eq!(b.leds(), Some((&[[10, 20, 30]][..], expected_updates)));
+}
+
+#[test]
+fn bus_rmt_drives_gpio38_and_filters_other_pins() {
+    const RMT_BASE: u32 = 0x6001_6000;
+    const SYSTEM_PERIP_CLK_EN0: u32 = 0x600c_0018;
+    let mut m = esp32s3::machine([0; 6]);
+    m.bus.board = Box::new(WaveshareLcd147::new());
+    m.bus.attach_board_devices();
+    let b = &mut m.bus;
+    b.periph.write32(SYSTEM_PERIP_CLK_EN0, 1 << 9); // RMT clock gate
+
+    let write_frame = |b: &mut esp32s3::bus::SocBus, ch: u32, pin: u8, rgb: [u8; 3]| {
+        b.write32(IO_MUX_BASE + u32::from(pin) * 4, 1 << 12).unwrap();
+        b.write32(GPIO_ENABLE1_W1TS, 1 << (pin - 32)).unwrap();
+        b.write32(GPIO_FUNC_OUT_SEL_BASE + u32::from(pin) * 4, esp32s3::bus::RMT_SIG_OUT0 + ch).unwrap();
+        let mem = RMT_BASE + 0x800 + ch * 48 * 4;
+        for (i, bit) in grb_bits(rgb).into_iter().enumerate() {
+            // 10 MHz (APB 80 MHz / 8): 1 = 0.9us H / 0.3us L, 0 = 0.3us H / 0.9us L.
+            let sym = if bit { 0x8000 | 9 | (3 << 16) } else { 0x8000 | 3 | (9 << 16) };
+            b.write32(mem + (i as u32) * 4, sym).unwrap();
+        }
+        b.write32(mem + 24 * 4, 500).unwrap(); // 50 us low reset + end marker (d1 = 0)
+        b.write32(RMT_BASE + 0x20 + ch * 4, (1 << 16) | (8 << 8) | 1).unwrap(); // 1 block, div=8, TX_START
+        for _ in 0..20 {
+            b.tick(10_000);
+            b.flush_ticks();
+        }
+    };
+
+    // Wrong pin (GPIO 37 on CH1) does not affect LED 0.
+    write_frame(b, 1, 37, [200, 100, 50]);
+    assert_eq!(b.board.leds(), Some((&[[0, 0, 0]][..], 0)));
+
+    // GPIO 38 on CH0 delivers GRB MSB-first to LED 0.
+    write_frame(b, 0, RGB_DATA, [0x12, 0xab, 0xef]);
+    assert_eq!(b.board.leds(), Some((&[[0x12, 0xab, 0xef]][..], 1)));
+    assert!(b.board.report().contains("led [18, 171, 239] (1 updates)"), "{}", b.board.report());
+}
+
+#[test]
+fn boot_button_strap_sampling_reset_and_power_cycle() {
+    // Existing boards keep default straps untouched.
+    let mut other = esp32s3::machine([0; 6]);
+    other.bus.attach_board_devices();
+    assert_eq!(other.bus.periph.gpio.strap, 0x0f);
+    assert_eq!(other.bus.board.boot_button(), None);
+
+    let mut m = esp32s3::machine([0; 6]);
+    m.bus.board = Box::new(WaveshareLcd147::new());
+    m.bus.attach_board_devices();
+    assert_eq!(m.bus.board.named_pin("boot"), Some(BOOT));
+    assert_eq!(m.bus.board.named_pin("btn"), Some(BOOT));
+    assert_eq!(m.bus.board.named_pin("btn1"), Some(BOOT));
+    assert_eq!(m.bus.board.boot_button(), Some((BOOT, false)));
+    assert_eq!(m.bus.board.input_levels(), [(BOOT, true)]);
+    assert_eq!(m.bus.periph.gpio.strap, 0x0b, "released BOOT=1, GPIO46=0 -> SPI_FAST_FLASH_BOOT");
+    assert_ne!(m.bus.periph.gpio.input & (1 << BOOT), 0);
+
+    // Draw a pixel, turn backlight on, and latch an LED color.
+    let pins = display_pins();
+    m.bus.board.gpio_changes(&[(LCD_BL, true)]);
+    m.bus.board.gpio_changes(&[(LCD_DC, false)]);
+    m.bus.board.spi_transfer_pins(3, pins, &[0x11], 0);
+    m.bus.board.spi_transfer_pins(3, pins, &[0x29], 0);
+    m.bus.board.spi_transfer_pins(3, pins, &[0x2a], 0);
+    m.bus.board.gpio_changes(&[(LCD_DC, true)]);
+    m.bus.board.spi_transfer_pins(3, pins, &[0, 34, 0, 34], 0);
+    m.bus.board.gpio_changes(&[(LCD_DC, false)]);
+    m.bus.board.spi_transfer_pins(3, pins, &[0x2c], 0);
+    m.bus.board.gpio_changes(&[(LCD_DC, true)]);
+    m.bus.board.spi_transfer_pins(3, pins, &[0xf8, 0x00], 0);
+    m.bus.board.rmt_frame(RGB_DATA, &grb_bits([40, 80, 120]));
+
+    // Runtime BOOT press changes GPIO0 immediately without altering latched straps.
+    m.bus.tick(1000);
+    m.bus.flush_ticks();
+    m.bus.gpio_set_input(BOOT, false);
+    assert_eq!(m.bus.board.boot_button(), Some((BOOT, true)));
+    assert_eq!(m.bus.periph.gpio.input & (1 << BOOT), 0);
+    assert_eq!(m.bus.periph.gpio.strap, 0x0b);
+
+    // Software reset while BOOT is held preserves latched straps, GRAM, and WS2812 color,
+    // while releasing MCU-driven backlight output.
+    m.bus.request_reset(esp_periph::RST_SW_CPU);
+    assert_eq!(m.reboot(), esp_periph::RST_SW_CPU);
+    assert_eq!(m.bus.periph.gpio.strap, 0x0b, "SW reset must not resample BOOT");
+    assert_eq!(m.bus.periph.gpio.input & (1 << BOOT), 0, "held BOOT stays low across reset");
+    assert_eq!(m.bus.board.leds(), Some((&[[40, 80, 120]][..], 1)));
+    assert_eq!(m.bus.board.gram().unwrap().0[34], 0xf800);
+    assert!(m.bus.board.display().unwrap().2.iter().all(|&p| p == 0), "MCU released backlight");
+
+    // Hardware EN reset latches held BOOT at reset edge, even if released before reboot completes.
+    m.bus.request_reset(esp_periph::RST_POWERON);
+    assert_eq!(m.bus.periph.gpio.strap, 0x03, "held BOOT=0, GPIO46=0 -> DOWNLOAD(USB/UART0)");
+    m.bus.gpio_release_input(BOOT);
+    assert_eq!(m.bus.board.boot_button(), Some((BOOT, false)));
+    assert_eq!(m.reboot(), esp_periph::RST_POWERON);
+    assert_eq!(m.bus.periph.gpio.strap, 0x03, "edge-latched strap kept across reset completion");
+    assert_ne!(m.bus.periph.gpio.input & (1 << BOOT), 0, "released BOOT reads high");
+    assert_eq!(m.bus.board.leds(), Some((&[[40, 80, 120]][..], 1)), "powered EN reset retains LED");
+
+    // Hardware EN reset with BOOT released returns to SPI_FAST_FLASH_BOOT.
+    m.bus.request_reset(esp_periph::RST_POWERON);
+    assert_eq!(m.reboot(), esp_periph::RST_POWERON);
+    assert_eq!(m.bus.periph.gpio.strap, 0x0b);
+
+    // Explicit strap override wins until host drives BOOT again.
+    m.bus.set_strap(0x0f);
+    m.bus.request_reset(esp_periph::RST_POWERON);
+    assert_eq!(m.reboot(), esp_periph::RST_POWERON);
+    assert_eq!(m.bus.periph.gpio.strap, 0x0f);
+    m.bus.gpio_set_input(BOOT, false);
+    m.bus.request_reset(esp_periph::RST_POWERON);
+    assert_eq!(m.bus.periph.gpio.strap, 0x03);
+
+    // Complete power cycle constructs fresh board state: LED off, GRAM zero, BOOT released.
+    let mut cold = esp32s3::machine([0; 6]);
+    cold.bus.board = Box::new(WaveshareLcd147::new());
+    cold.bus.attach_board_devices();
+    assert_eq!(cold.bus.board.leds(), Some((&[[0, 0, 0]][..], 0)));
+    assert_eq!(cold.bus.board.gram().unwrap().0[34], 0);
+    assert_eq!(cold.bus.board.boot_button(), Some((BOOT, false)));
+    assert_eq!(cold.bus.periph.gpio.strap, 0x0b);
 }

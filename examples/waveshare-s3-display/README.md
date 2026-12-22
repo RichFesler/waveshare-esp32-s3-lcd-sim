@@ -26,7 +26,7 @@ Independent MIT-licensed diagnostic firmware and pixel-level verifier for the ST
 
 - The vendor ESP-IDF demo configures LEDC low-speed mode at 5 kHz, 13-bit resolution (`LEDC_AUTO_CLK`).
 - The vendor Arduino demo configures 1 kHz, 10-bit resolution via the Arduino-ESP32 3.x `ledcAttach` API.
-- This diagnostic builds with Arduino-ESP32 2.0.17 (ESP-IDF 4.4), where `ledcSetup(0, 5000, 13)` selects the 80 MHz APB clock and rejects `div_param=250` (< 256). The diagnostic therefore uses 5 kHz, 12-bit (`4096` steps) for exact 0/25/50/100% duty ratios.
+- This diagnostic builds with Arduino-ESP32 2.0.17 (ESP-IDF 4.4), where `ledcSetup(0, 5000, 13)` selects the 40 MHz XTAL clock and rejects `div_param=250` (`40_000_000 * 256 / (5000 * 8192) = 250 < 256`). On the 80 MHz APB clock, 5 kHz × 13-bit has `div_param=500` and is valid. The diagnostic therefore uses 5 kHz, 12-bit (`4096` steps, `div_param=500` on 40 MHz XTAL) for exact 0/25/50/100% duty ratios.
 - The simulator's `Ledc` model tracks the configured timer divider, duty resolution, and source clock generically and does not restrict firmware to 12-bit resolution.
 
 ## Manufacturer example adaptations and physical validation limits
