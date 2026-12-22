@@ -992,7 +992,10 @@ impl SocBus {
 
     fn tick_impl(&mut self, cycles: u32) -> u32 {
         // Board time advances before peripheral callbacks; inputs are delivered after them.
-        if self.board_edges { self.board.advance_to(self.cycles); }
+        if self.board_edges {
+            let p = &self.periph;
+            self.board.advance_inputs_with_clock(self.cycles, &|pin| p.ledc.output(&p.gpio, pin));
+        }
         // Reads may flush before the periodic backstop. Refresh for either edge
         // of a clocked source, without breaking every block that polls MMIO.
         self.irq_dirty |= self.periph.tick(cycles as u64);
