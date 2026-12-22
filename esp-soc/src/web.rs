@@ -1,7 +1,7 @@
 //! Minimal HTTP + WebSocket (RFC 6455) server for the board UI — no external crates.
 //! Text frames carry JSON; binary frames carry TFT frames (type 1), audio (type 2), the camera
 //! preview (type 4) and the WiFi station's Ethernet frames (type 5, `netcap`).
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,7 +29,7 @@ fn release(queued: &AtomicUsize) {
 /// One connected browser: frames are queued and written by a dedicated thread so a slow or
 /// frozen tab can never block the emulator. When the queue is full, new frames are dropped,
 /// except by `send_text_all`, which sends nothing and says so.
-pub struct Client { tx: std::sync::mpsc::SyncSender<Vec<u8>>, queued: Arc<AtomicUsize>, pub peer: Option<std::net::SocketAddr> }
+pub struct Client { id: u64, tx: std::sync::mpsc::SyncSender<Vec<u8>>, queued: Arc<AtomicUsize>, pub peer: Option<std::net::SocketAddr>, held_btns: BTreeSet<u8> }
 impl Client {
     fn send(&self, f: Vec<u8>) -> bool {
         if !reserve(&self.queued) { return true; } // drop this frame, keep the client
@@ -48,9 +48,11 @@ pub struct Shared {
     pub queue: bool,
     pub outbox: VecDeque<(u8, Vec<u8>)>,
     pub clients: Vec<Client>,
+    pub next_client_id: u64,
     pub incoming: VecDeque<String>,
     pub incoming_bin: VecDeque<Vec<u8>>,
     pub web_dir: String,
+    pub index_page: String,
     pub hello: Vec<Vec<u8>>,     // frames sent to every new client (board description etc.)
 }
 
@@ -103,7 +105,7 @@ impl WebServer {
     pub fn start(port: u16, web_dir: String) -> std::io::Result<WebServer> {
         let listener = TcpListener::bind(("127.0.0.1", port))?;
         let port = listener.local_addr()?.port();
-        let shared = Arc::new(Mutex::new(Shared { queue: false, outbox: VecDeque::new(), clients: Vec::new(), incoming: VecDeque::new(), incoming_bin: VecDeque::new(), web_dir, hello: Vec::new() }));
+        let shared = Arc::new(Mutex::new(Shared { queue: false, outbox: VecDeque::new(), clients: Vec::new(), next_client_id: 1, incoming: VecDeque::new(), incoming_bin: VecDeque::new(), web_dir, index_page: "/run.html".into(), hello: Vec::new() }));
         let s2 = shared.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -116,7 +118,7 @@ impl WebServer {
     /// A server with no sockets: everything sent is queued for whoever drains `take_outbox`
     /// (the wasm glue), and input arrives through `push_incoming*`. Same protocol, no transport.
     pub fn queued() -> WebServer {
-        WebServer { shared: Arc::new(Mutex::new(Shared { queue: true, outbox: VecDeque::new(), clients: Vec::new(), incoming: VecDeque::new(), incoming_bin: VecDeque::new(), web_dir: String::new(), hello: Vec::new() })), port: 0 }
+        WebServer { shared: Arc::new(Mutex::new(Shared { queue: true, outbox: VecDeque::new(), clients: Vec::new(), next_client_id: 1, incoming: VecDeque::new(), incoming_bin: VecDeque::new(), web_dir: String::new(), index_page: "/run.html".into(), hello: Vec::new() })), port: 0 }
     }
     pub fn send_text(&self, s: &str) { self.emit(1, s.as_bytes()); }
     pub fn send_binary(&self, d: &[u8]) { self.emit(2, d); }
@@ -157,6 +159,8 @@ impl WebServer {
         if sh.incoming_bin.len() < 4 { sh.incoming_bin.push_back(d); }
     }
     pub fn set_hello(&self, frames: Vec<Vec<u8>>) { self.shared.lock().unwrap().hello = frames; }
+    /// Set the static file served for `/` (default `/run.html`).
+    pub fn set_index_page(&self, page: impl Into<String>) { self.shared.lock().unwrap().index_page = page.into(); }
     /// Only socket clients replay a late-join snapshot; queued consumers use the live outbox.
     pub fn needs_hello(&self) -> bool { !self.shared.lock().unwrap().queue }
     pub fn poll_incoming(&self) -> Vec<String> { let mut sh = self.shared.lock().unwrap(); sh.incoming.drain(..).collect() }
@@ -229,8 +233,8 @@ fn handle_client(mut stream: TcpStream, shared: Arc<Mutex<Shared>>) {
     let Some(key) = key else {
         // plain HTTP: serve a file
         let path = text.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap_or("/");
-        let path = if path == "/" { "/run.html" } else { path };
-        let web_dir = shared.lock().unwrap().web_dir.clone();
+        let (web_dir, index_page) = { let sh = shared.lock().unwrap(); (sh.web_dir.clone(), sh.index_page.clone()) };
+        let path = if path == "/" { index_page.as_str() } else { path };
         let body = static_file(&web_dir, path);
         let ctype = content_type(path);
         let (status, body, ctype) = match body { Some(b) => ("200 OK", b, ctype), None => ("404 Not Found", b"not found".to_vec(), "text/plain") };
@@ -247,12 +251,15 @@ fn handle_client(mut stream: TcpStream, shared: Arc<Mutex<Shared>>) {
     let _ = stream.set_nodelay(true);
     let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(CLIENT_QUEUE);
     let queued = Arc::new(AtomicUsize::new(0));
-    let hello = {
+    let (hello, client_id) = {
         let mut sh = shared.lock().unwrap();
+        let client_id = sh.next_client_id;
+        sh.next_client_id = client_id.wrapping_add(1).max(1);
         let hello = sh.hello.clone();
-        sh.clients.push(Client { tx: tx.clone(), queued: queued.clone(), peer: stream.peer_addr().ok() });
-        hello
+        sh.clients.push(Client { id: client_id, tx: tx.clone(), queued: queued.clone(), peer: stream.peer_addr().ok(), held_btns: BTreeSet::new() });
+        (hello, client_id)
     };
+    let mut my_held_btns = BTreeSet::new();
     // Register and snapshot atomically, then write without the emulator's mutex.
     // Live frames can queue immediately but always follow the complete snapshot.
     let taken = queued.clone();
@@ -286,14 +293,35 @@ fn handle_client(mut stream: TcpStream, shared: Arc<Mutex<Shared>>) {
                 while !reserve(&queued) { std::thread::sleep(std::time::Duration::from_millis(1)); }
                 if tx.send(frame(10, &data)).is_err() { break; }
             }
-            1 => { shared.lock().unwrap().incoming.push_back(String::from_utf8_lossy(&data).to_string()); }
+            1 => {
+                let text = String::from_utf8_lossy(&data).to_string();
+                let btn = (json_str(&text, "t").as_deref() == Some("btn")).then(|| {
+                    let pin = json_str(&text, "pin").and_then(|x| x.parse::<u8>().ok()).unwrap_or(0);
+                    let down = json_str(&text, "v").as_deref() == Some("1");
+                    (pin, down)
+                });
+                let mut sh = shared.lock().unwrap();
+                if let Some((pin, down)) = btn {
+                    if down { my_held_btns.insert(pin); } else { my_held_btns.remove(&pin); }
+                    if let Some(c) = sh.clients.iter_mut().find(|c| c.id == client_id) {
+                        if down { c.held_btns.insert(pin); } else { c.held_btns.remove(&pin); }
+                    }
+                }
+                sh.incoming.push_back(text);
+            }
             2 => { let mut sh = shared.lock().unwrap(); if sh.incoming_bin.len() < 4 { sh.incoming_bin.push_back(data); } }
             _ => {}
         }
     }
     let mut sh = shared.lock().unwrap();
-    let me = stream.peer_addr().ok();
-    sh.clients.retain(|c| c.peer != me);
+    sh.clients.retain(|c| c.id != client_id);
+    // Release any button this client was holding unless another connected client also holds it.
+    let to_release: Vec<u8> = my_held_btns.into_iter()
+        .filter(|pin| !sh.clients.iter().any(|c| c.held_btns.contains(pin)))
+        .collect();
+    for pin in to_release {
+        sh.incoming.push_back(format!(r#"{{"t":"btn","pin":{pin},"v":0}}"#));
+    }
 }
 
 /// Tiny JSON helpers for the few message shapes the UI sends.

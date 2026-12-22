@@ -226,6 +226,9 @@ pub trait BoardModel {
     fn boot_button(&self) -> Option<(u8, bool)> { None }
     /// Host-driven input edge (script `gpio`/`press`/`release` or test harness).
     fn host_gpio_input(&mut self, _pin: u8, _high: bool) {}
+    /// Complete external power cycle (distinct from MCU `guest_reset()`): clears powered
+    /// peripherals such as display GRAM and latched addressable LEDs.
+    fn power_cycle(&mut self) {}
 }
 
 pub type Board = Box<dyn BoardModel>;

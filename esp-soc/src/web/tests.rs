@@ -244,12 +244,12 @@ fn websocket_origin_accepts_matching_forwarded_loopback_host() {
 /// caller keeps the event. Other frames to a full page are dropped as before.
 #[test]
 fn send_text_all_queues_for_every_page_or_for_none() {
-    let web = WebServer { shared: Arc::new(Mutex::new(Shared { queue: false, outbox: VecDeque::new(), clients: Vec::new(), incoming: VecDeque::new(), incoming_bin: VecDeque::new(), web_dir: String::new(), hello: Vec::new() })), port: 0 };
+    let web = WebServer { shared: Arc::new(Mutex::new(Shared { queue: false, outbox: VecDeque::new(), clients: Vec::new(), next_client_id: 1, incoming: VecDeque::new(), incoming_bin: VecDeque::new(), web_dir: String::new(), index_page: "/run.html".into(), hello: Vec::new() })), port: 0 };
     assert!(!web.send_text_all("att"), "no page: the caller keeps the event");
     let page = || {
         let (tx, rx) = mpsc::sync_channel(CLIENT_QUEUE);
         let queued = Arc::new(AtomicUsize::new(0));
-        (Client { tx, queued: queued.clone(), peer: None }, rx, queued)
+        (Client { id: 0, tx, queued: queued.clone(), peer: None, held_btns: BTreeSet::new() }, rx, queued)
     };
     let (fast, fast_rx, fast_queued) = page();
     let (slow, slow_rx, slow_queued) = page();
@@ -275,4 +275,51 @@ fn send_text_all_queues_for_every_page_or_for_none() {
     let queued = WebServer::queued();
     assert!(queued.send_text_all("att"));
     assert_eq!(queued.take_outbox(), [(1, b"att".to_vec())]);
+}
+
+#[test]
+fn websocket_disconnect_releases_only_unheld_buttons() {
+    let web = socket_web();
+    let mut a = Connection::new(&web);
+    let mut b = Connection::new(&web);
+    a.handshake(None);
+    b.handshake(None);
+    assert!(a.head().starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
+    assert!(b.head().starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
+
+    // A holds pin 0; idle B disconnects -> pin 0 must NOT be released.
+    a.socket.write_all(&masked_frame(1, br#"{"t":"btn","pin":0,"v":1}"#)).unwrap();
+    for _ in 0..50 {
+        if !web.shared.lock().unwrap().incoming.is_empty() { break; }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(web.poll_incoming(), vec![r#"{"t":"btn","pin":0,"v":1}"#]);
+    drop(b);
+    assert!(web.poll_incoming().is_empty(), "idle client disconnect must not release A's hold");
+    assert_eq!(web.clients(), 1);
+
+    // C connects and stays connected while A disconnects -> A's hold MUST be released.
+    let mut c = Connection::new(&web);
+    c.handshake(None);
+    assert!(c.head().starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
+    assert_eq!(web.clients(), 2);
+    drop(a);
+    assert_eq!(web.clients(), 1);
+    assert_eq!(web.poll_incoming(), vec![r#"{"t":"btn","pin":0,"v":0}"#], "disconnecting holder must release while another client remains");
+
+    // C and D both hold pin 0; C disconnects -> stays held until D disconnects.
+    let mut d = Connection::new(&web);
+    d.handshake(None);
+    assert!(d.head().starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
+    c.socket.write_all(&masked_frame(1, br#"{"t":"btn","pin":0,"v":1}"#)).unwrap();
+    d.socket.write_all(&masked_frame(1, br#"{"t":"btn","pin":0,"v":1}"#)).unwrap();
+    for _ in 0..50 {
+        if web.shared.lock().unwrap().incoming.len() >= 2 { break; }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(web.poll_incoming().len(), 2);
+    drop(c);
+    assert!(web.poll_incoming().is_empty(), "must stay held while D also holds pin 0");
+    drop(d);
+    assert_eq!(web.poll_incoming(), vec![r#"{"t":"btn","pin":0,"v":0}"#], "must release when final holder disconnects");
 }

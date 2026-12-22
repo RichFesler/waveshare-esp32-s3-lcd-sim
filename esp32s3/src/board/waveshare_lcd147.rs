@@ -172,7 +172,7 @@ impl BoardModel for WaveshareLcd147 {
     fn guest_reset(&mut self, _cycle: VirtualCycle, _cause: u32) {
         // MCU reset releases its own output drives (backlight, LCD_RST, CS), while the board
         // remains powered: ST7789 GRAM and the latched WS2812B color survive until overwritten.
-        // A full power cycle constructs a fresh `WaveshareLcd147::new()`.
+        // A full power cycle calls `power_cycle()`.
         let prev_light = self.light();
         self.pwm_light = None;
         self.gpio_light = 0;
@@ -181,6 +181,15 @@ impl BoardModel for WaveshareLcd147 {
         if self.light() != prev_light {
             self.version = self.version.wrapping_add(1);
         }
+    }
+
+    fn power_cycle(&mut self) {
+        // Complete power loss clears ST7789 GRAM, WS2812B latch, backlight, and BOOT state.
+        let version = self.version.wrapping_add(1);
+        let gpio_events = self.gpio_events;
+        *self = Self::new();
+        self.version = version;
+        self.gpio_events = gpio_events;
     }
 
     fn rmt_frame(&mut self, pin: u8, bits: &[bool]) {
@@ -267,6 +276,10 @@ impl BoardModel for WaveshareLcd147 {
     fn display_version(&self) -> u64 { self.version }
     fn display_quiet_push(&self) -> bool { true }
     fn display_frames(&self) -> u64 { self.panel.frames }
+    fn display_state(&self) -> Option<(bool, bool, u8)> {
+        let brightness = ((u32::from(self.light()) * 255 + 32767) / 65535) as u8;
+        Some((self.panel.on && !self.reset, self.panel.sleeping, brightness))
+    }
 
     fn gram(&self) -> Option<(Vec<u16>, usize, usize)> {
         Some((self.panel.gram.clone(), self.panel.cols, self.panel.rows))

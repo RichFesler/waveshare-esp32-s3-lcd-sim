@@ -1,0 +1,141 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Waveshare ESP32-S3-LCD-1.47 Simulator</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="waveshare-s3-lcd147.css">
+<script defer src="waveshare-s3-lcd147.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="8" fill="#18232d" stroke="#38bdf8" stroke-width="1.5"/>
+        <rect x="9" y="5" width="14" height="20" rx="2" fill="#0ea5e9" opacity="0.22" stroke="#38bdf8" stroke-width="1.5"/>
+        <circle cx="16" cy="27.5" r="1.8" fill="#72ebca"/>
+      </svg>
+      <div>
+        <h1>Waveshare ESP32-S3-LCD-1.47</h1>
+        <p class="subtitle">SKU 28317 · esp32sim hardware view</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <a class="workbench-link" href="/run.html">Workbench</a>
+      <output id="status" aria-live="polite">Connecting</output>
+    </div>
+  </header>
+
+  <div class="layout">
+    <section class="bench" aria-label="Device">
+      <div class="toolbar">
+        <div class="controls">
+          <button id="zoom" type="button" aria-pressed="false">Enlarge display</button>
+          <button id="capture" type="button" disabled>Screenshot PNG</button>
+          <button id="reset" type="button" disabled>Reset</button>
+          <button id="power" type="button" disabled>Power off</button>
+        </div>
+      </div>
+
+      <div class="stage">
+        <p id="notice" role="status" hidden></p>
+        <div id="device">
+          <svg id="dongle-svg" viewBox="0 0 260 560" aria-hidden="true">
+            <defs>
+              <linearGradient id="pcb-body" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#222831"/>
+                <stop offset="55%" stop-color="#151920"/>
+                <stop offset="100%" stop-color="#0f1318"/>
+              </linearGradient>
+              <linearGradient id="usb-shell" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stop-color="#9aa3ad"/>
+                <stop offset="22%" stop-color="#dce2e8"/>
+                <stop offset="52%" stop-color="#aeb6c0"/>
+                <stop offset="82%" stop-color="#d5dce3"/>
+                <stop offset="100%" stop-color="#87909b"/>
+              </linearGradient>
+              <radialGradient id="led-glow" cx="50%" cy="50%" r="50%">
+                <stop id="led-glow-core" offset="0%" stop-color="rgb(0,0,0)" stop-opacity="0"/>
+                <stop id="led-glow-mid" offset="45%" stop-color="rgb(0,0,0)" stop-opacity="0"/>
+                <stop offset="100%" stop-color="rgb(0,0,0)" stop-opacity="0"/>
+              </radialGradient>
+            </defs>
+
+            <!-- USB Type-A plug collar & shell -->
+            <rect x="70" y="454" width="120" height="18" rx="3" fill="#2a313b" stroke="#454f5d" stroke-width="1"/>
+            <rect x="76" y="468" width="108" height="80" rx="4" fill="url(#usb-shell)" stroke="#6c7581" stroke-width="1.2"/>
+            <rect x="92" y="514" width="22" height="14" rx="1.5" fill="#2e343c" opacity="0.82"/>
+            <rect x="146" y="514" width="22" height="14" rx="1.5" fill="#2e343c" opacity="0.82"/>
+            <line x1="78" y1="540" x2="182" y2="540" stroke="#7d8692" stroke-width="1"/>
+
+            <!-- Main PCB / dongle enclosure (original vector geometry) -->
+            <rect x="22" y="18" width="216" height="442" rx="24" fill="url(#pcb-body)" stroke="#38414e" stroke-width="1.6"/>
+            <rect x="27" y="23" width="206" height="432" rx="20" fill="none" stroke="#2c3440" stroke-width="0.9"/>
+
+            <!-- Corner gold fiducials & subtle original traces -->
+            <circle cx="38" cy="34" r="2.2" fill="#d4af37" opacity="0.65"/>
+            <circle cx="222" cy="34" r="2.2" fill="#d4af37" opacity="0.65"/>
+            <path d="M52 386v12M208 386v12M130 386v9" stroke="#2e3a48" stroke-width="1.2" fill="none"/>
+            <path d="M84 414h32M144 414h32" stroke="#26303c" stroke-width="1.1" fill="none"/>
+
+            <!-- 1.47" rounded IPS glass bezel -->
+            <rect id="bezel" x="35" y="38" width="190" height="348" rx="18" fill="#07090c" stroke="#313946" stroke-width="1.4"/>
+            <rect x="42" y="50" width="176" height="324" rx="4" fill="#030406" stroke="#1b212a" stroke-width="1"/>
+
+            <!-- WS2812B-0807 RGB LED (GPIO38) -->
+            <circle id="led-halo" cx="130" cy="405" r="24" fill="url(#led-glow)"/>
+            <rect x="119" y="397" width="22" height="16" rx="3" fill="#2c323b" stroke="#5c6674" stroke-width="0.8"/>
+            <rect id="led" x="122" y="400" width="16" height="10" rx="1.8" fill="#0b0d10"/>
+            <text x="130" y="425" text-anchor="middle" font-size="7.5" letter-spacing="0.8" fill="#9aa7b6">RGB</text>
+
+            <!-- Tactile BOOT button (GPIO0, active low) -->
+            <rect id="boot-housing" x="40" y="398" width="40" height="28" rx="6" fill="#282f38" stroke="#576373" stroke-width="1"/>
+            <rect id="boot-cap" x="47" y="403" width="26" height="18" rx="4" fill="#14181d" stroke="#6c7888" stroke-width="0.9"/>
+            <text x="60" y="439" text-anchor="middle" font-size="7.5" letter-spacing="0.7" fill="#c7d2de">BOOT</text>
+
+            <!-- Tactile RESET button (EN) -->
+            <rect id="reset-housing" x="180" y="398" width="40" height="28" rx="6" fill="#282f38" stroke="#576373" stroke-width="1"/>
+            <rect id="reset-cap" x="187" y="403" width="26" height="18" rx="4" fill="#14181d" stroke="#6c7888" stroke-width="0.9"/>
+            <text x="200" y="439" text-anchor="middle" font-size="7.5" letter-spacing="0.7" fill="#c7d2de">RST</text>
+
+            <!-- Original silkscreen -->
+            <text x="130" y="449" text-anchor="middle" font-size="7.2" letter-spacing="1.2" fill="#6f7e8f">ESP32-S3 · 1.47"</text>
+          </svg>
+
+          <canvas id="screen" width="172" height="320" aria-label="Live ST7789 display"></canvas>
+          <button id="boot" type="button" aria-label="BOOT button (GPIO0)" title="Press and hold with pointer, Space or Enter" disabled></button>
+          <button id="rst" type="button" aria-label="RESET button (EN)" title="Reset ESP32-S3 (EN)" disabled></button>
+        </div>
+      </div>
+
+      <dl class="telemetry" aria-label="Hardware telemetry">
+        <div><dt>Panel</dt><dd id="tel-res">—</dd></div>
+        <div><dt>Backlight</dt><dd id="tel-bl">—</dd></div>
+        <div><dt>RGB</dt><dd id="tel-rgb"><span class="swatch" id="tel-swatch"></span><span id="tel-rgb-text">—</span></dd></div>
+        <div><dt>BOOT</dt><dd id="tel-boot">—</dd></div>
+        <div><dt>Sim</dt><dd id="tel-sim">—</dd></div>
+      </dl>
+    </section>
+
+    <section class="console" aria-label="Serial console">
+      <div class="toolbar">
+        <h2><span aria-hidden="true">&gt;_</span> Serial console</h2>
+        <select id="source" aria-label="Serial port">
+          <option value="uart0">UART0</option>
+          <option value="usb">USB</option>
+          <option value="uart1">UART1</option>
+          <option value="uart2">UART2</option>
+        </select>
+        <button id="pause" type="button">Pause</button>
+        <button id="clear" type="button">Clear</button>
+        <button id="collapse" type="button" aria-controls="log" aria-expanded="true">Collapse</button>
+      </div>
+      <pre tabindex="0" id="log" aria-label="Serial output"></pre>
+    </section>
+  </div>
+</main>
+</body>
+</html>

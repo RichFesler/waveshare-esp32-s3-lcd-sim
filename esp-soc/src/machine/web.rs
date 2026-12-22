@@ -93,6 +93,78 @@ fn trace_pins(text: &str, exists: impl Fn(u8) -> bool) -> Result<Vec<u8>, String
 impl<S: Soc> Machine<S> {
     // ------------------------------------------------------------------ web UI
     /// Send display / audio / ring updates to the browser (called ~50x per emulated second).
+    fn power_message(&self) -> String {
+        format!(r#"{{"t":"power","on":{},"enabled":{}}}"#, !self.web_off, self.web_restart)
+    }
+
+    fn boot_message(&self, pin: u8, pressed: bool) -> String {
+        let held_ms = if pressed {
+            self.ws.boot_pressed_at.map_or(0, |c| self.bus.cycles().saturating_sub(c) / (S::CPU_HZ / 1000))
+        } else {
+            0
+        };
+        format!(r#"{{"t":"boot","pin":{pin},"pressed":{pressed},"held_ms":{held_ms}}}"#)
+    }
+
+    fn refresh_hello(&self, w: &WebServer) {
+        if !w.needs_hello() { return; }
+        let board = self.bus.board_ref();
+        let mut hello: Vec<Vec<u8>> = Vec::new();
+        hello.push(frame(1, format!("{{\"t\":\"serial\",\"src\":\"uart0\",\"data\":\"{}\"}}", json_escape(&String::from_utf8_lossy(&self.console.uart0))).as_bytes()));
+        hello.push(frame(1, format!("{{\"t\":\"serial\",\"src\":\"usb\",\"data\":\"{}\"}}", json_escape(&String::from_utf8_lossy(&self.console.usb))).as_bytes()));
+        hello.push(frame(1, format!("{{\"t\":\"board\",\"name\":\"{}\",\"chip\":\"{}\"}}", board.name(), S::NAME).as_bytes()));
+        if self.web_restart || self.web_off || board.boot_button().is_some() {
+            hello.push(frame(1, self.power_message().as_bytes()));
+        }
+        if self.net_tap.as_ref().is_some_and(|t| t.lock().unwrap().live_enabled()) { hello.push(frame(1, b"{\"t\":\"netmon\",\"linktype\":1}")); }
+        if let Some((w_, h_, px, _)) = board.display() { hello.push(frame(2, &display_message(w_, h_, &px))); }
+        // several panels on one bare board: caption each slot, then hand over every frame
+        let slots = board.extra_displays() + 1;
+        if slots > 1 || board.name() == "custom" {
+            for i in 0..slots {
+                let geometry = if i == 0 { board.display() } else { board.extra_display(i - 1, u64::MAX) };
+                if let Some((w_, h_, _, _)) = geometry {
+                    hello.push(frame(1, format!("{{\"t\":\"panel\",\"idx\":{i},\"label\":\"{}\",\"w\":{w_},\"h\":{h_}}}", json_escape(board.display_label(i))).as_bytes()));
+                }
+            }
+            for i in 0..slots - 1 {
+                if let Some((w_, h_, px, _)) = board.extra_display(i, u64::MAX) { hello.push(frame(2, &display_indexed_message(i + 1, w_, h_, &px))); }
+            }
+        }
+        if let Some(rgb) = board.camera_preview(320, 240) { hello.push(frame(2, &camera_message(&rgb))); }
+        if let Some((leds, _)) = board.leds() { hello.push(frame(1, format!("{{\"t\":\"ring\",\"leds\":[{}]}}", leds_json(leds)).as_bytes())); }
+        if let Some((pin, down)) = board.boot_button() { hello.push(frame(1, self.boot_message(pin, down).as_bytes())); }
+        for (id, leds, _) in board.led_grids() { hello.push(frame(1, format!("{{\"t\":\"grid\",\"id\":\"{}\",\"leds\":[{}]}}", id, leds_json(leds)).as_bytes())); }
+        w.set_hello(hello);
+    }
+
+    /// Reconcile board BOOT state and emit updates when changed or while held.
+    fn sync_boot_state(&mut self, w: &WebServer) {
+        let Some((pin, pressed)) = self.bus.board_ref().boot_button() else { return };
+        let clients = w.clients();
+        if pressed && self.ws.boot_last_clients > 0 && clients == 0 {
+            // Release a web-held press if the last browser client disconnects.
+            self.bus.gpio_release_input(pin);
+            *self.bus.irq_dirty() = true;
+            self.ws.boot_last_clients = 0;
+            self.ws.boot_pressed = false;
+            self.ws.boot_pressed_at = None;
+            return;
+        }
+        self.ws.boot_last_clients = clients;
+        if pressed && !self.ws.boot_pressed {
+            self.ws.boot_pressed = true;
+            self.ws.boot_pressed_at = Some(self.bus.cycles());
+            w.send_text(&self.boot_message(pin, true));
+        } else if !pressed && self.ws.boot_pressed {
+            self.ws.boot_pressed = false;
+            self.ws.boot_pressed_at = None;
+            w.send_text(&self.boot_message(pin, false));
+        } else if pressed {
+            w.send_text(&self.boot_message(pin, true));
+        }
+    }
+
     pub(super) fn web_push(&mut self) {
         if self.rt.log {
             let now = std::time::Instant::now();
@@ -183,34 +255,11 @@ impl<S: Soc> Machine<S> {
             self.ws.ring_updates = updates;
             w.send_text(&format!("{{\"t\":\"ring\",\"leds\":[{}]}}", leds_json(leds)));
         } }
+        self.sync_boot_state(&w);
         self.web_push_gpio_trace(&w);
+        // snapshot for late-joining clients: backlog, frame, ring, boot, power
+        self.refresh_hello(&w);
         let board = self.bus.board_ref();
-        // snapshot for late-joining clients: backlog, frame, ring
-        if w.needs_hello() {
-            let mut hello: Vec<Vec<u8>> = Vec::new();
-            hello.push(frame(1, format!("{{\"t\":\"serial\",\"src\":\"uart0\",\"data\":\"{}\"}}", json_escape(&String::from_utf8_lossy(&self.console.uart0))).as_bytes()));
-            hello.push(frame(1, format!("{{\"t\":\"serial\",\"src\":\"usb\",\"data\":\"{}\"}}", json_escape(&String::from_utf8_lossy(&self.console.usb))).as_bytes()));
-            hello.push(frame(1, format!("{{\"t\":\"board\",\"name\":\"{}\",\"chip\":\"{}\"}}", board.name(), S::NAME).as_bytes()));
-            if self.net_tap.as_ref().is_some_and(|t| t.lock().unwrap().live_enabled()) { hello.push(frame(1, b"{\"t\":\"netmon\",\"linktype\":1}")); }
-            if let Some((w_, h_, px, _)) = board.display() { hello.push(frame(2, &display_message(w_, h_, &px))); }
-            // several panels on one bare board: caption each slot, then hand over every frame
-            let slots = board.extra_displays() + 1;
-            if slots > 1 || board.name() == "custom" {
-                for i in 0..slots {
-                    let geometry = if i == 0 { board.display() } else { board.extra_display(i - 1, u64::MAX) };
-                    if let Some((w_, h_, _, _)) = geometry {
-                        hello.push(frame(1, format!("{{\"t\":\"panel\",\"idx\":{i},\"label\":\"{}\",\"w\":{w_},\"h\":{h_}}}", json_escape(board.display_label(i))).as_bytes()));
-                    }
-                }
-                for i in 0..slots - 1 {
-                    if let Some((w_, h_, px, _)) = board.extra_display(i, u64::MAX) { hello.push(frame(2, &display_indexed_message(i + 1, w_, h_, &px))); }
-                }
-            }
-            if let Some(rgb) = board.camera_preview(320, 240) { hello.push(frame(2, &camera_message(&rgb))); }
-            if let Some((leds, _)) = board.leds() { hello.push(frame(1, format!("{{\"t\":\"ring\",\"leds\":[{}]}}", leds_json(leds)).as_bytes())); }
-            for (id, leds, _) in board.led_grids() { hello.push(frame(1, format!("{{\"t\":\"grid\",\"id\":\"{}\",\"leds\":[{}]}}", id, leds_json(leds)).as_bytes())); }
-            w.set_hello(hello);
-        }
         // the trace's state in every `stat`: a page that lost a message, joined late or reconnected
         // has it again within a push, and one whose trace is gone (a new machine) sees no field
         let trace = match self.ws.gpio_trace.as_ref().and_then(|t| t.lock().ok()) {
@@ -285,10 +334,19 @@ impl<S: Soc> Machine<S> {
     // Host input is accepted at run boundaries without advancing device time. The periodic
     // poll remains necessary for native callers that run continuously rather than in slices.
     pub(super) fn web_poll_input(&mut self) {
+        self.poll_controls();
+        while self.web_off && !self.host.deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            self.poll_controls();
+        }
+    }
+
+    fn poll_controls(&mut self) {
         self.poll_camera_input();
         let Some(w) = self.web.clone() else { return };
         use crate::json::{parse_json, Json};
         for b in w.poll_incoming_bin() {
+            if self.web_off { continue; }
             // type 3: camera picture from the browser — [3][w u16 le][h u16 le][RGBA...]
             if b.len() >= 5 && b[0] == 3 {
                 let wd = u16::from_le_bytes([b[1], b[2]]) as u32;
@@ -304,9 +362,13 @@ impl<S: Soc> Machine<S> {
             let Ok(message) = parse_json(&m) else { continue };
             let field = |key| message.get(key).and_then(Json::scalar_text);
             let t = field("t").unwrap_or_default();
+            if self.web_off && t != "power" { continue; }
             match t.as_str() {
                 "btn" => { let pin: u8 = field("pin").and_then(|x| x.parse().ok()).unwrap_or(0); let v = field("v").unwrap_or_default() == "1";
-                           self.bus.gpio_set_input(pin, !v); *self.bus.irq_dirty() = true; }
+                           self.bus.gpio_set_input(pin, !v); *self.bus.irq_dirty() = true;
+                           if self.bus.board_ref().boot_button().is_some_and(|(boot, _)| boot == pin) {
+                               self.sync_boot_state(&w);
+                           } }
                 "knobpress" => { let v = field("v").unwrap_or_default() == "1"; if let Some(sw) = self.bus.board_ref().named_pin("sw") { self.bus.gpio_set_input(sw, !v); *self.bus.irq_dirty() = true; } }
                 "knob" => {
                     // Bound each browser message to about one second of encoder motion.
@@ -378,8 +440,59 @@ impl<S: Soc> Machine<S> {
                              let down = field("down").unwrap_or_default() == "1";
                              let id: u8 = match message.get("id") { Some(v) => match v.scalar_text().and_then(|s| s.parse().ok()) { Some(id) => id, None => continue }, None => 0 };
                              self.bus.touch_contact_input(id, x, y, down); }
-                // the words of the script's `power`: "battery 3700 40", "usb 1", "key 1"
-                "power" => { if let Ok(input) = field("input").unwrap_or_default().parse() { self.bus.power_input(input); } }
+                // the words of the script's `power`: "battery 3700 40", "usb 1", "key 1",
+                // or {"t":"power","on":0|1} to power-cycle a USB-powered board when restart is enabled.
+                "power" => {
+                    if let Some(input) = field("input") {
+                        if let Ok(input) = input.parse() { self.bus.power_input(input); }
+                    } else if self.web_restart {
+                        let on = match field("on").as_deref() {
+                            Some("1" | "true") => Some(true),
+                            Some("0" | "false") => Some(false),
+                            _ => None,
+                        };
+                        if let Some(false) = on {
+                            if !self.web_off {
+                                self.web_off = true;
+                                if let Some((pin, true)) = self.bus.board_ref().boot_button() {
+                                    self.bus.gpio_release_input(pin);
+                                    *self.bus.irq_dirty() = true;
+                                }
+                                self.ws.boot_pressed = false;
+                                self.ws.boot_pressed_at = None;
+                                w.send_text(&self.power_message());
+                                if let Some((pin, _)) = self.bus.board_ref().boot_button() {
+                                    w.send_text(&self.boot_message(pin, false));
+                                }
+                                self.refresh_hello(&w);
+                            }
+                        } else if let Some(true) = on {
+                            if self.web_off {
+                                self.web_off = false;
+                                self.bus.board().power_cycle();
+                                if let Some((pin, _)) = self.bus.board_ref().boot_button() {
+                                    self.bus.gpio_release_input(pin);
+                                }
+                                self.ws.px_sent = u64::MAX;
+                                self.ws.px_pending = u64::MAX;
+                                self.ws.ring_updates = u64::MAX;
+                                self.ws.boot_pressed = false;
+                                self.ws.boot_pressed_at = None;
+                                self.button_reset = true;
+                                self.bus.request_reset(esp_periph::RST_POWERON);
+                                *self.bus.irq_dirty() = true;
+                                w.send_text(&self.power_message());
+                                if let Some((leds, _)) = self.bus.board_ref().leds() {
+                                    w.send_text(&format!("{{\"t\":\"ring\",\"leds\":[{}]}}", leds_json(leds)));
+                                }
+                                if let Some((pin, _)) = self.bus.board_ref().boot_button() {
+                                    w.send_text(&self.boot_message(pin, false));
+                                }
+                                self.refresh_hello(&w);
+                            }
+                        }
+                    }
+                }
                 "gpio_trace" => self.web_gpio_trace(&w, &field("cmd").unwrap_or_default(), field("cap"), field("pins")),
                 _ => {}
             }

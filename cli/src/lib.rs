@@ -1300,6 +1300,11 @@ fn prepare<S: Soc>(m: &mut Machine<S>, o: &Opts) -> String {
     if let Some(port) = o.web_port {
         let dir = o.web_dir.clone().unwrap_or_else(|| { let exe = std::env::current_exe().unwrap(); let mut d = exe.parent().unwrap().to_path_buf(); for _ in 0..3 { if d.join("web").exists() { break; } d = d.parent().unwrap().to_path_buf(); } d.join("web").to_string_lossy().to_string() });
         let w = esp_soc::web::WebServer::start(port, dir.clone()).expect("web server");
+        if m.bus.board_ref().name() == "waveshare-esp32-s3-lcd-1.47"
+            && std::path::Path::new(&dir).join("waveshare-s3-lcd147.html").is_file()
+        {
+            w.set_index_page("/waveshare-s3-lcd147.html");
+        }
         eprintln!("[emu] board UI: http://127.0.0.1:{}/  (serving {})", port, dir);
         m.web = Some(w); m.rt.enabled = true;
     }

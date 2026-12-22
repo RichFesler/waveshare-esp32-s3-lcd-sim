@@ -737,3 +737,41 @@ fn waveshare_lcd147_memory_and_independent_overrides() {
     }
     assert!(esp32s3::board::make_board("waveshare-esp32-s3-lcd-1.47b").is_none());
 }
+
+#[test]
+fn waveshare_web_power_cycle_boot_and_index_page() {
+    let mut m = setup_s3(&parse(&["esp32sim".into(), "--board".into(), "waveshare-esp32-s3-lcd-1.47".into()], "esp32s3"));
+    m.web_restart = true;
+    let w = esp_soc::web::WebServer::queued();
+    w.set_index_page("/waveshare-s3-lcd147.html");
+    m.web = Some(w.clone());
+    assert_eq!(w.shared.lock().unwrap().index_page, "/waveshare-s3-lcd147.html");
+    assert_eq!(esp_soc::web::WebServer::queued().shared.lock().unwrap().index_page, "/run.html");
+
+    // Seed LED color and confirm display_state reports (on, sleeping, brightness).
+    m.bus.board.rmt_frame(esp32s3::board::waveshare_lcd147::RGB_DATA, &{
+        let mut bits = Vec::new();
+        for byte in [0x80u8, 0x40, 0x20] { // GRB -> RGB [0x40, 0x80, 0x20]
+            for i in 0..8 { bits.push(byte & (0x80 >> i) != 0); }
+        }
+        bits
+    });
+    assert_eq!(m.bus.board.leds(), Some((&[[0x40, 0x80, 0x20]][..], 1)));
+    assert_eq!(m.bus.board.display_state(), Some((false, true, 0)));
+
+    // Web BOOT press emits live boot state and updates board GPIO0.
+    w.push_incoming(r#"{"t":"btn","pin":0,"v":1}"#.into());
+    let _ = m.run(1);
+    assert_eq!(m.bus.board.boot_button(), Some((0, true)));
+    let out = w.take_outbox();
+    assert!(out.iter().any(|(k, b)| *k == 1 && String::from_utf8_lossy(b).contains(r#""t":"boot","pin":0,"pressed":true"#)));
+
+    // Power off releases BOOT; power on performs a cold power_cycle clearing LED state.
+    w.push_incoming(r#"{"t":"power","on":0}"#.into());
+    w.push_incoming(r#"{"t":"power","on":1}"#.into());
+    let stop = run_with_reboots(&mut m, 200, true, false, false);
+    assert!(!matches!(stop, Stop::SwReset), "power on should trigger cold reboot, got {stop:?}");
+    assert_eq!(m.bus.board.leds(), Some((&[[0, 0, 0]][..], 0)), "power cycle must clear WS2812");
+    assert_eq!(m.bus.board.boot_button(), Some((0, false)), "power off/on must release BOOT");
+    assert_eq!(m.bus.periph.gpio.strap, 0x0b);
+}
