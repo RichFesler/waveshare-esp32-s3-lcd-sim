@@ -35,6 +35,9 @@ let boardName = null;
 let powered = true;
 let powerControlsEnabled = false;
 let heldBoot = null;
+let activeResetPointer = null;
+let suppressResetClick = false;
+let rstFlashTimer = null;
 let paused = false;
 let scrollScheduled = false;
 let frameWidth = 0;
@@ -136,6 +139,7 @@ function updateControlStates() {
 
   if (!active) {
     releaseBoot();
+    cancelReset();
     device.classList.remove('down', 'long', 'rst-down');
     bootBtn.removeAttribute('aria-pressed');
   }
@@ -208,11 +212,61 @@ document.addEventListener('visibilitychange', () => {
 function triggerReset() {
   if (resetBtn.disabled) return;
   device.classList.add('rst-down');
-  setTimeout(() => device.classList.remove('rst-down'), 160);
+  if (rstFlashTimer !== null) clearTimeout(rstFlashTimer);
+  rstFlashTimer = setTimeout(() => {
+    rstFlashTimer = null;
+    if (activeResetPointer === null) device.classList.remove('rst-down');
+  }, 160);
   sendJson({ t: 'reset' });
 }
+
+function cancelReset() {
+  if (activeResetPointer === null) return;
+  activeResetPointer = null;
+  if (rstFlashTimer === null) device.classList.remove('rst-down');
+}
+
 resetBtn.onclick = triggerReset;
-rstBtn.onclick = triggerReset;
+// Activate on pointer events rather than click alone: browsers omit the synthesized click
+// event for secondary touch pointers, which would break two-finger BOOT + RST on mobile.
+rstBtn.onpointerdown = (ev) => {
+  if (rstBtn.disabled || activeResetPointer !== null) return;
+  if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+  activeResetPointer = ev.pointerId;
+  try {
+    rstBtn.setPointerCapture(ev.pointerId);
+  } catch {
+    // Allow synthetic pointer events that lack an active capture target.
+  }
+  device.classList.add('rst-down');
+};
+rstBtn.onpointerup = (ev) => {
+  if (activeResetPointer !== ev.pointerId) return;
+  activeResetPointer = null;
+  // Ignore the trailing synthesized click from mouse/primary-touch activation, but clear on
+  // the next task because secondary touches never emit a click to consume this flag.
+  suppressResetClick = true;
+  setTimeout(() => { suppressResetClick = false; }, 0);
+  triggerReset();
+};
+rstBtn.onpointercancel = rstBtn.onlostpointercapture = (ev) => {
+  if (activeResetPointer === ev.pointerId) cancelReset();
+};
+rstBtn.oncontextmenu = (ev) => ev.preventDefault();
+rstBtn.onblur = cancelReset;
+rstBtn.onclick = (ev) => {
+  // Keyboard Enter/Space and programmatic click() report detail === 0 and must always fire.
+  if (ev.detail > 0 && suppressResetClick) {
+    suppressResetClick = false;
+    return;
+  }
+  triggerReset();
+};
+window.addEventListener('blur', cancelReset);
+window.addEventListener('pagehide', cancelReset);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) cancelReset();
+});
 
 powerBtn.onclick = () => {
   if (powerBtn.disabled) return;
@@ -357,6 +411,7 @@ function connect() {
   socket.onmessage = handleMessage;
   socket.onclose = () => {
     heldBoot = null;
+    cancelReset();
     boardName = null;
     lastDisplayState = null;
     clearScreen();

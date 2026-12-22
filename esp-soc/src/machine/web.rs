@@ -454,6 +454,7 @@ impl<S: Soc> Machine<S> {
                         if let Some(false) = on {
                             if !self.web_off {
                                 self.web_off = true;
+                                w.clear_held_btns();
                                 if let Some((pin, true)) = self.bus.board_ref().boot_button() {
                                     self.bus.gpio_release_input(pin);
                                     *self.bus.irq_dirty() = true;
@@ -469,6 +470,7 @@ impl<S: Soc> Machine<S> {
                         } else if let Some(true) = on {
                             if self.web_off {
                                 self.web_off = false;
+                                w.clear_held_btns();
                                 self.bus.board().power_cycle();
                                 if let Some((pin, _)) = self.bus.board_ref().boot_button() {
                                     self.bus.gpio_release_input(pin);

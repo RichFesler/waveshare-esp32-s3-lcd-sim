@@ -318,6 +318,29 @@ fn websocket_disconnect_releases_only_unheld_buttons() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(web.poll_incoming().len(), 2);
+    // C and D both hold pin 0; explicit release from C keeps it held until D releases.
+    c.socket.write_all(&masked_frame(1, br#"{"t":"btn","pin":0,"v":0}"#)).unwrap();
+    for _ in 0..50 {
+        if web.shared.lock().unwrap().clients.iter().filter(|cl| cl.held_btns.contains(&0)).count() == 1 { break; }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(web.shared.lock().unwrap().clients.iter().filter(|cl| cl.held_btns.contains(&0)).count(), 1, "C's hold should be cleared");
+    assert!(web.poll_incoming().is_empty(), "explicit release from C must not drop D's hold");
+    d.socket.write_all(&masked_frame(1, br#"{"t":"btn","pin":0,"v":0}"#)).unwrap();
+    for _ in 0..50 {
+        if !web.shared.lock().unwrap().incoming.is_empty() { break; }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(web.poll_incoming(), vec![r#"{"t":"btn","pin":0,"v":0}"#], "explicit release from final holder D must forward");
+
+    // Re-hold on both C and D; C disconnects -> stays held until D disconnects.
+    c.socket.write_all(&masked_frame(1, br#"{"t":"btn","pin":0,"v":1}"#)).unwrap();
+    d.socket.write_all(&masked_frame(1, br#"{"t":"btn","pin":0,"v":1}"#)).unwrap();
+    for _ in 0..50 {
+        if web.shared.lock().unwrap().incoming.len() >= 2 { break; }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(web.poll_incoming().len(), 2);
     drop(c);
     assert!(web.poll_incoming().is_empty(), "must stay held while D also holds pin 0");
     drop(d);

@@ -166,6 +166,12 @@ impl WebServer {
     pub fn poll_incoming(&self) -> Vec<String> { let mut sh = self.shared.lock().unwrap(); sh.incoming.drain(..).collect() }
     pub fn poll_incoming_bin(&self) -> Vec<Vec<u8>> { let mut sh = self.shared.lock().unwrap(); sh.incoming_bin.drain(..).collect() }
     pub fn clients(&self) -> usize { self.shared.lock().unwrap().clients.len() }
+    /// Drop all per-client held-button records, e.g. across a power cycle, so a hold from
+    /// before power-off cannot mask a later explicit release.
+    pub fn clear_held_btns(&self) {
+        let mut sh = self.shared.lock().unwrap();
+        for c in &mut sh.clients { c.held_btns.clear(); }
+    }
 }
 
 /// The value of HTTP header `name` in a request head. Header names are case-insensitive
@@ -301,13 +307,25 @@ fn handle_client(mut stream: TcpStream, shared: Arc<Mutex<Shared>>) {
                     (pin, down)
                 });
                 let mut sh = shared.lock().unwrap();
+                let mut forward = true;
                 if let Some((pin, down)) = btn {
-                    if down { my_held_btns.insert(pin); } else { my_held_btns.remove(&pin); }
-                    if let Some(c) = sh.clients.iter_mut().find(|c| c.id == client_id) {
-                        if down { c.held_btns.insert(pin); } else { c.held_btns.remove(&pin); }
+                    if down {
+                        my_held_btns.insert(pin);
+                        if let Some(c) = sh.clients.iter_mut().find(|c| c.id == client_id) {
+                            c.held_btns.insert(pin);
+                        }
+                    } else {
+                        my_held_btns.remove(&pin);
+                        if let Some(c) = sh.clients.iter_mut().find(|c| c.id == client_id) {
+                            c.held_btns.remove(&pin);
+                        }
+                        // Keep the shared physical pin pressed until the last holding client releases it.
+                        if sh.clients.iter().any(|c| c.held_btns.contains(&pin)) {
+                            forward = false;
+                        }
                     }
                 }
-                sh.incoming.push_back(text);
+                if forward { sh.incoming.push_back(text); }
             }
             2 => { let mut sh = shared.lock().unwrap(); if sh.incoming_bin.len() < 4 { sh.incoming_bin.push_back(data); } }
             _ => {}

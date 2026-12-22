@@ -364,6 +364,113 @@ try {
   assert.equal(await js('document.getElementById("status").textContent'), 'Connected');
   console.log('PASS boot_release_on_peer_disconnect_with_other_client');
 
+  // 11. Simultaneous-client explicit release and disconnect retention (live server).
+  const openWsPeer = async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${guiPort}/ws`, {
+      headers: { Origin: `http://127.0.0.1:${guiPort}` },
+    });
+    await until(() => ws.readyState === 1, 'ws peer open');
+    return ws;
+  };
+  const peerA = await openWsPeer();
+  const peerB = await openWsPeer();
+  peerA.send(JSON.stringify({ t: 'btn', pin: 0, v: 1 }));
+  peerB.send(JSON.stringify({ t: 'btn', pin: 0, v: 1 }));
+  await wait('document.getElementById("tel-boot").textContent.startsWith("LOW")', 'BOOT held by A+B');
+  peerA.send(JSON.stringify({ t: 'btn', pin: 0, v: 0 }));
+  await sleep(250);
+  assert(await js('document.getElementById("tel-boot").textContent.startsWith("LOW")'), 'explicit release from A must keep B hold');
+  peerB.send(JSON.stringify({ t: 'btn', pin: 0, v: 0 }));
+  await wait('document.getElementById("tel-boot").textContent === "HIGH"', 'explicit release from final holder B');
+  peerA.send(JSON.stringify({ t: 'btn', pin: 0, v: 1 }));
+  peerB.send(JSON.stringify({ t: 'btn', pin: 0, v: 1 }));
+  await wait('document.getElementById("tel-boot").textContent.startsWith("LOW")', 'BOOT re-held by A+B');
+  peerA.close();
+  await until(() => peerA.readyState === 3, 'peerA closed');
+  await sleep(250);
+  assert(await js('document.getElementById("tel-boot").textContent.startsWith("LOW")'), 'A disconnect must keep B hold');
+  peerB.close();
+  await until(() => peerB.readyState === 3, 'peerB closed');
+  await wait('document.getElementById("tel-boot").textContent === "HIGH"', 'final holder B disconnect releases BOOT');
+  console.log('PASS boot_multi_holder_explicit_and_disconnect_release');
+
+  // 12. RESET pointer deduplication, cancellation, and keyboard accessibility.
+  await js(`(() => {
+    window.__resetCount = 0;
+    const orig = socket.send.bind(socket);
+    socket.send = (data) => {
+      if (typeof data === 'string' && data.includes('"t":"reset"')) window.__resetCount++;
+      return orig(data);
+    };
+  })()`);
+  const rstCenter = await js(`(() => {
+    const r = document.getElementById('rst').getBoundingClientRect();
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+  })()`);
+  await call('Input.dispatchMouseEvent', { type: 'mousePressed', x: rstCenter.x, y: rstCenter.y, button: 'left', clickCount: 1 });
+  await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: rstCenter.x, y: rstCenter.y, button: 'left', clickCount: 1 });
+  await sleep(150);
+  assert.equal(await js('window.__resetCount'), 1, 'mouse tap on RST must emit exactly one reset');
+  console.log('PASS reset_single_mouse_activation');
+
+  // pointercancel on RST must emit zero resets.
+  await js(`(() => {
+    const r = document.getElementById('rst');
+    r.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, isPrimary: true, pointerId: 9, pointerType: 'touch' }));
+    r.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, button: 0, isPrimary: true, pointerId: 9, pointerType: 'touch' }));
+    r.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, isPrimary: true, pointerId: 9, pointerType: 'touch' }));
+  })()`);
+  await sleep(150);
+  assert.equal(await js('window.__resetCount'), 1, 'cancelled pointer on RST must emit zero resets');
+  console.log('PASS reset_pointer_cancel_no_reset');
+
+  // Keyboard accessibility: focus RST and press Enter, then Space.
+  await js('document.getElementById("rst").focus()');
+  await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13 });
+  await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await sleep(150);
+  assert.equal(await js('window.__resetCount'), 2, 'Enter on focused RST must emit exactly one reset');
+  await call('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', text: ' ', windowsVirtualKeyCode: 32 });
+  await call('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+  await sleep(150);
+  assert.equal(await js('window.__resetCount'), 3, 'Space on focused RST must emit exactly one reset');
+  console.log('PASS reset_keyboard_enter_and_space');
+
+  // 13. Real mobile multi-touch (390x844): hold BOOT with finger 1, tap BOOT with finger 2,
+  //     then tap RST with finger 3 (secondary touch pointer) to enter ROM download mode.
+  await resize(390, 844, true);
+  await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  await sleep(150);
+  await wait('document.getElementById("tel-boot").textContent === "HIGH"', 'BOOT HIGH before multi-touch');
+  const dlBefore = await js('document.getElementById("log").textContent.split("boot:0x3 (DOWNLOAD(USB/UART0))").length - 1');
+  const resetsBeforeMt = await js('window.__resetCount');
+  const mtPts = await js(`(() => {
+    const b = document.getElementById('boot').getBoundingClientRect();
+    const r = document.getElementById('rst').getBoundingClientRect();
+    return {
+      bx: Math.round(b.left + b.width / 2), by: Math.round(b.top + b.height / 2),
+      rx: Math.round(r.left + r.width / 2), ry: Math.round(r.top + r.height / 2),
+    };
+  })()`);
+  const f1 = { x: mtPts.bx, y: mtPts.by, id: 1 };
+  const f2 = { x: mtPts.bx + 4, y: mtPts.by + 2, id: 2 };
+  const f3 = { x: mtPts.rx, y: mtPts.ry, id: 3 };
+  await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [f1] });
+  await wait('document.getElementById("tel-boot").textContent.startsWith("LOW")', 'finger 1 BOOT LOW');
+  await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [f2] });
+  await sleep(60);
+  await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [f2] });
+  await sleep(200);
+  assert(await js('document.getElementById("tel-boot").textContent.startsWith("LOW")'), 'secondary BOOT tap lift must keep finger 1 hold');
+  await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [f3] });
+  await sleep(60);
+  await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [f3] });
+  await wait(`document.getElementById("log").textContent.split("boot:0x3 (DOWNLOAD(USB/UART0))").length - 1 > ${dlBefore}`, 'multi-touch BOOT+RST download mode');
+  assert.equal(await js('window.__resetCount'), resetsBeforeMt + 1, 'multi-touch BOOT+RST must emit exactly one reset');
+  await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [f1] });
+  await wait('document.getElementById("tel-boot").textContent === "HIGH"', 'finger 1 lift releases BOOT');
+  console.log('PASS mobile_multitouch_boot_plus_rst_download');
+
   assert.equal(exceptions.length, 0, `JS exceptions: ${exceptions.join('; ')}`);
   console.log('ALL M4 BROWSER UI CHECKS PASSED');
 } catch (err) {
