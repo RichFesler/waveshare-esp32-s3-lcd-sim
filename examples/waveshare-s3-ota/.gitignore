@@ -1,0 +1,8 @@
+.pio/
+*.pem
+*.key
+*.wsf
+*.lock
+*.tmp
+src/fixture.h
+__pycache__/
