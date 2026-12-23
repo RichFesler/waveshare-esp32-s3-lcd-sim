@@ -1,4 +1,5 @@
-"""Run the M2 display diagnostic firmware and pixel-verify every stage. MIT."""
+# SPDX-License-Identifier: MIT
+"""Run the M2 display diagnostic firmware and pixel-verify every stage."""
 import os
 from pathlib import Path
 import struct

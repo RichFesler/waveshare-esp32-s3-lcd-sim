@@ -1,4 +1,6 @@
-//! M2 verification for the Waveshare ESP32-S3-LCD-1.47 ST7789 display wiring.
+// SPDX-License-Identifier: MIT
+//! Integration tests for Waveshare ESP32-S3-LCD-1.47 display, PWM backlight,
+//! WS2812B RGB LED, RMT routing, BOOT/RESET strap sampling, and power-cycle behavior.
 use esp32s3::board::waveshare_lcd147::{
     WaveshareLcd147, BOOT, KEY, LCD_BL, LCD_COL_OFFSET, LCD_CS, LCD_DC, LCD_HEIGHT, LCD_MOSI,
     LCD_RST, LCD_ROW_OFFSET, LCD_SCLK, LCD_WIDTH, RGB_DATA,

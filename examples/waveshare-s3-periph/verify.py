@@ -1,4 +1,5 @@
-"""Run the M3 peripheral diagnostic (WS2812B RMT LED, BOOT, RESET, ROM SYNC). MIT."""
+# SPDX-License-Identifier: MIT
+"""Run the M3 peripheral diagnostic (WS2812B RMT LED, BOOT, RESET, ROM SYNC)."""
 import os
 from pathlib import Path
 import re

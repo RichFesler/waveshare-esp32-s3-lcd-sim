@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Waveshare ESP32-S3-LCD-1.47, SKU 28317 (ESP32-S3R8, PCB revision unknown).
 //! Wiring from https://docs.waveshare.com/ESP32-S3-LCD-1.47/Resources-And-Documents
 //! and the vendor ESP-IDF example.
@@ -5,7 +6,7 @@
 //! `esp_soc::devices::DcsPanel` and `SpiBitBang`. Single WS2812B-0807 RGB LED on GPIO 38
 //! reuses `esp_soc::devices::Ws2812Chain` via RMT. BOOT button grounds GPIO 0 (active low);
 //! RESET goes to EN, not a GPIO. LCD_RST (GPIO 39) resets only the panel.
-//! SDMMC remains unattached until later milestones.
+//! SDMMC pin constants are recorded below, but the card slot remains unattached.
 use esp_soc::board::{BoardModel, SpiPins, VirtualCycle};
 use esp_soc::devices::{DcsPanel, SpiBitBang, Ws2812Chain};
 

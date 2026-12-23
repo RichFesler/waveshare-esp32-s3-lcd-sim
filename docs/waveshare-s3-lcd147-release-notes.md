@@ -65,5 +65,3 @@ All M1–M6.1 diagnostic suites pass in full, and the complete workspace regress
 - **Deferred peripherals:** MicroSD/SDMMC, Bluetooth/BLE, and board-specific USB CDC/MSC behavior.
 - **Platform coverage:** Linux x86-64 only; macOS and Windows are untested.
 - **Pre-existing Cargo warning:** `unused dependency esp32sim-wasm-jit` in `wasm/Cargo.toml:27`.
-- **Commit metadata note:** M1–M3 commits (`b3bee625`, `9ab2d1ce`, `d3c55ba6`) carry author email `rich@vwr.dev`; M4–M6.1 carry `rfesler@gmail.com`.
-- **SPDX header note:** Five earlier M1–M3 files (`esp32s3/src/board/waveshare_lcd147.rs`, `esp32s3/tests/waveshare_lcd147.rs`, and the three M1–M3 `verify.py` scripts) do not yet include a top-line `SPDX-License-Identifier: MIT` comment (all are covered by the root MIT `LICENSE`).

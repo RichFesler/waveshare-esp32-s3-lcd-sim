@@ -139,6 +139,7 @@ impl<S: Soc> Machine<S> {
     }
 
     /// Reconcile board BOOT state and emit updates when changed or while held.
+    /// Repeated updates while held keep live `held_ms` telemetry advancing for the UI.
     fn sync_boot_state(&mut self, w: &WebServer) {
         let Some((pin, pressed)) = self.bus.board_ref().boot_button() else { return };
         let clients = w.clients();
@@ -335,6 +336,7 @@ impl<S: Soc> Machine<S> {
     // poll remains necessary for native callers that run continuously rather than in slices.
     pub(super) fn web_poll_input(&mut self) {
         self.poll_controls();
+        // While powered off, pause emulated time without blocking `--timeout` or power-on messages.
         while self.web_off && !self.host.deadline.is_some_and(|d| std::time::Instant::now() >= d) {
             std::thread::sleep(std::time::Duration::from_millis(25));
             self.poll_controls();
@@ -475,6 +477,7 @@ impl<S: Soc> Machine<S> {
                                 if let Some((pin, _)) = self.bus.board_ref().boot_button() {
                                     self.bus.gpio_release_input(pin);
                                 }
+                                // Reset change-detection cursors so the first post-cycle push resyncs cleared state.
                                 self.ws.px_sent = u64::MAX;
                                 self.ws.px_pending = u64::MAX;
                                 self.ws.ring_updates = u64::MAX;

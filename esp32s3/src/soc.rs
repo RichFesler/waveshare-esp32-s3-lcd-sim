@@ -240,6 +240,7 @@ impl esp_soc::SocBus for SocBus {
         self.reset_approximate_cache();
         self.board.guest_reset(self.cycles, cause);
         self.reattach_board_devices();
+        // Sample BOOT only for cold/EN resets; software resets (`ESP.restart()`) keep latched straps.
         if cause == esp_periph::RST_POWERON && !was_sw_reset { self.sample_boot_button(); }
         self.refresh_tick_budget();
         self.irq_dirty = true;
@@ -249,6 +250,7 @@ impl esp_soc::SocBus for SocBus {
     }
     fn sw_reset(&self) -> bool { self.periph.rtc.sw_reset }
     fn request_reset(&mut self, cause: u32) {
+        // Latch BOOT at the EN reset edge so releasing the button before reboot completes still takes effect.
         if cause == esp_periph::RST_POWERON { self.sample_boot_button(); }
         self.periph.rtc.sw_reset = true;
         self.periph.rtc.reset_cause = cause;
@@ -281,6 +283,7 @@ impl esp_soc::SocBus for SocBus {
         ((1..=20).contains(&pin)).then(|| self.periph.rtc.analog.observation(pin))
     }
     fn gpio_release_input(&mut self, pin: u8) {
+        // Active-low BOOT idles high via pull-up, so releasing it drives GPIO high.
         if self.board.boot_button().is_some_and(|(boot, _)| boot == pin) {
             self.gpio_set_input(pin, true);
             return;

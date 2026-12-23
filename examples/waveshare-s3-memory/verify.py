@@ -1,4 +1,5 @@
-"""Run the local release emulator against the built memory diagnostic. MIT."""
+# SPDX-License-Identifier: MIT
+"""Run the local release emulator against the built memory diagnostic."""
 import os
 from pathlib import Path
 import subprocess

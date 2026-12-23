@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Automated headless Chrome CDP verifier for the Waveshare ESP32-S3-LCD-1.47 browser UI (M4).
+// Automated headless Chrome CDP verifier for the Waveshare ESP32-S3-LCD-1.47 browser UI (M4/M4.1).
 // Requires Node 22+, Google Chrome/Chromium, built target/release/esp32sim, and built M4 firmware.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
