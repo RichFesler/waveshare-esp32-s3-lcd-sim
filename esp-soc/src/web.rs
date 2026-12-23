@@ -207,7 +207,17 @@ fn static_file(web_dir: &str, path: &str) -> Option<Vec<u8>> {
     if !relative.components().all(|c| matches!(c, std::path::Component::Normal(_))) { return None; }
     let file = root.join(relative).canonicalize().ok()?;
     if !file.starts_with(&root) { return None; }
-    std::fs::read(file).ok()
+    // A flash store placed under a web root may hold Wi-Fi credentials or private NVS data.
+    // Block canonical snapshot/lock filenames (including via symlinks) and renamed snapshot headers.
+    let name = file.file_name()?.to_str()?.to_ascii_lowercase();
+    if name.ends_with(".wsf") || name.ends_with(".wsf.tmp")
+        || name.ends_with(".lgs") || name.ends_with(".lgs.tmp")
+        || name == "flash.lock"
+    {
+        return None;
+    }
+    let data = std::fs::read(file).ok()?;
+    (!data.starts_with(b"WS3F0001") && !data.starts_with(b"LGS3F001")).then_some(data)
 }
 
 fn content_type(path: &str) -> &'static str {

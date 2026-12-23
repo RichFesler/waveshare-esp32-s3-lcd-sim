@@ -1,0 +1,5 @@
+.pio/
+*.wsf
+*.lock
+*.tmp
+__pycache__/

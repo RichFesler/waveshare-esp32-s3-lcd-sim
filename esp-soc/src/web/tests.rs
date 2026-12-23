@@ -346,3 +346,21 @@ fn websocket_disconnect_releases_only_unheld_buttons() {
     drop(d);
     assert_eq!(web.poll_incoming(), vec![r#"{"t":"btn","pin":0,"v":0}"#], "must release when final holder disconnects");
 }
+
+#[test]
+fn never_serve_flash_snapshots_or_staging_files() {
+    let root = StaticRoot::new();
+    for name in ["flash.wsf", "FLASH.WSF.TMP", "flash.lgs", "FLASH.LGS.TMP", "flash.lock"] {
+        std::fs::write(root.0.join("public").join(name), b"private").unwrap();
+        assert_eq!(static_file(&root.public(), &format!("/{name}")), None, "{name}");
+    }
+    std::fs::write(root.0.join("public/renamed-ws.bin"), b"WS3F0001private").unwrap();
+    assert_eq!(static_file(&root.public(), "/renamed-ws.bin"), None);
+    std::fs::write(root.0.join("public/renamed-lg.bin"), b"LGS3F001private").unwrap();
+    assert_eq!(static_file(&root.public(), "/renamed-lg.bin"), None);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("flash.wsf", root.0.join("public/link.bin")).unwrap();
+        assert_eq!(static_file(&root.public(), "/link.bin"), None);
+    }
+}

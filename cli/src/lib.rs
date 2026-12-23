@@ -13,6 +13,7 @@ pub mod socket_board;
 /// The P4 and its ESP32-C6 co-processor in lock-step (`esp32p4::coproc`), as the CLI's `--coproc` runs them.
 pub use esp32p4::coproc as cosim;
 mod camera;
+mod storage;
 
 fn usage(chip: &str) -> ! { help(chip, 2) }
 
@@ -58,6 +59,11 @@ fn help(chip: &str, code: i32) -> ! {
     eprintln!("  --uart-tcp H:P        UART0 bytes over TCP: esptool --port socket://H:P (with --strap for download mode);");
     eprintln!("                        --uart1-tcp H:P the same for UART1");
     eprintln!("  --tft-png F, --wav F  save the display / the audio at the end of the run");
+    eprintln!("  --flash-file F        raw persistent flash image (atomic overwrite, no checksum/locking)");
+    eprintln!("  --flash-store DIR     per-instance persistent S3 snapshot store (mode 0700/0600, locked, CRC-32)");
+    eprintln!("  --instance NAME       device instance name under --flash-store (1-64 [A-Za-z0-9_-])");
+    eprintln!("  --factory-reset       offline: validate partition table and erase only NVS partitions");
+    eprintln!("  --erase-flash         offline: erase the entire persistent flash snapshot to 0xff");
     eprintln!("  --mic-wav [PORT:]F    play a 16-bit PCM WAV once into I2S RX (default controller 0), resampled");
     eprintln!("  --web PORT            serve the board UI at http://127.0.0.1:PORT/ in real time");
     eprintln!("  --elf F               symbols for logs, traces and profiles (repeatable)");
@@ -205,6 +211,7 @@ pub struct Opts {
     pub chip: String,
     pub rom: Option<PathBuf>, pub bootloader: Option<String>, pub ptable: Option<String>, pub app: Option<String>, pub elfs: Vec<String>,
     pub flash_image: Option<String>, pub flash_at: Vec<String>, pub flash_file: Option<String>, pub flash_out: Option<String>,
+    pub storage: storage::Options,
     /// `--flash-octal`: an octal SPI flash (ESP32-S3-WROOM-2)
     pub flash_octal: bool,
     pub boot: Option<String>, pub flash_mb: Option<usize>, pub psram_mb: Option<usize>,
@@ -265,6 +272,10 @@ pub fn parse(args: &[String], default_chip: &str) -> Opts {
             "--flash-image" => o.flash_image = Some(next()),
             "--flash-file" => o.flash_file = Some(next()),
             "--flash-out" => o.flash_out = Some(next()),
+            "--flash-store" => o.storage.root = Some(PathBuf::from(next())),
+            "--instance" => o.storage.instance = Some(next()),
+            "--factory-reset" => o.storage.factory_reset = true,
+            "--erase-flash" => o.storage.erase_flash = true,
             "--flash-at" => o.flash_at.push(next()),
             "--boot" => o.boot = Some(next()),
             "--flash-mb" => o.flash_mb = Some(next().parse().expect("mb")),
@@ -433,6 +444,17 @@ pub fn run_cli(default_chip: &str) {
     if o.cam_stream.is_some() != o.cam_size.is_some() { usage_error("--cam-stream and --cam-size must be supplied together"); }
     validate_timing(&o).unwrap_or_else(|e| usage_error(&e));
     if o.approximate_cache { cache_config().unwrap_or_else(|e| usage_error(&e)); }
+    // Refuse flash storage overlapping --web-dir before creating temp files or store dirs.
+    if o.web_port.is_some() {
+        let web_dir = resolve_web_dir(&o);
+        if let Err(e) = storage::check_web_isolation(
+            std::path::Path::new(&web_dir),
+            o.flash_file.as_deref().map(std::path::Path::new),
+            o.storage.root.as_deref(),
+        ) {
+            usage_error(&e);
+        }
+    }
     // A flash target that cannot be written fails here, not after the whole run.
     for (path, flag) in [(o.flash_file.as_deref(), "--flash-file"), (o.flash_out.as_deref(), "--flash-out")] {
         if let Some(Err(e)) = path.map(|p| esp_soc::flash::check_writable(std::path::Path::new(p))) { usage_error(&format!("{flag}: {e}")); }
@@ -442,6 +464,7 @@ pub fn run_cli(default_chip: &str) {
     }
     if o.cooja { return run_cooja(&mut o); }
     if o.coproc.is_some() { return run_cosim(&o); }
+    if o.storage.enabled() { return storage::run(o); }
     match o.chip.as_str() {
         "esp32" => { let m = setup_esp32(&o); run(m, &o) }
         "s3" | "esp32s3" => { let m = setup_s3(&o); run(m, &o) }
@@ -994,7 +1017,11 @@ fn set_rtc_epoch(board: &mut dyn esp_soc::BoardModel, o: &Opts) {
 }
 
 /// Everything after the chip is set up: images, boot, observers, the run, the reports.
-fn run<S: Soc>(mut m: Machine<S>, o: &Opts) {
+fn run<S: Soc>(m: Machine<S>, o: &Opts) { run_with_save(m, o, None); }
+
+/// Shared runner used by volatile runs, `--flash-file`, and `--flash-store` (which supplies
+/// `store_save` to persist the complete flash atomically on exit or handled `SIGINT`/`SIGTERM`).
+fn run_with_save<S: Soc>(mut m: Machine<S>, o: &Opts, store_save: Option<&dyn Fn(&[u8]) -> Result<(), String>>) {
     let approximate = o.approximate_timing.then(|| {
         let mut config = esp32s3::ApproximateTimingConfig::default();
         if o.approximate_cache && o.approximate_memory.is_none() {
@@ -1028,7 +1055,7 @@ fn run<S: Soc>(mut m: Machine<S>, o: &Opts) {
     m.host.deadline = o.timeout.map(|d| t0.checked_add(d).unwrap_or_else(|| usage_error("--timeout: too long")));
     m.web_restart = !o.no_reboot;
     // A run that saves its flash has to survive a signal long enough to save it.
-    let signal_poll = o.flash_file.is_some();
+    let signal_poll = o.flash_file.is_some() || store_save.is_some();
     if signal_poll { interrupt::install(); }
     let (reboot, app) = (!o.no_reboot && boot == "rom", boot == "app");
     let (insns, ended) = match cmds { Some(cmds) => run_usb_host(&mut m, &cmds, o.max_insns, reboot, app), None => (o.max_insns, None) };
@@ -1040,7 +1067,21 @@ fn run<S: Soc>(mut m: Machine<S>, o: &Opts) {
     let interrupted = signal_poll && interrupt::pending();
     if interrupted { eprintln!("[emu] signal: stopping to write the flash image"); }
     report(&mut m, o, (!interrupted).then_some(stop), dt);
-    let saved = save_flash(&m, o);
+    let mut saved = save_flash(&m, o);
+    if let Some(save) = store_save {
+        match m.flash_image() {
+            Some(image) => {
+                if let Err(e) = save(&image) {
+                    eprintln!("flash store save failed: {e}");
+                    saved = false;
+                }
+            }
+            None => {
+                eprintln!("[emu] flash: the model cannot report a complete image");
+                saved = false;
+            }
+        }
+    }
     let pending = m.bus.ble_pending_commands();
     if pending != 0 { eprintln!("[ble] {pending} command(s) still pending at end of run"); }
     if let Some(model) = approximate { eprintln!("[emu] approximate timing totals: {:?}", model.stats()); }
@@ -1187,6 +1228,18 @@ fn load_action_script<S: Soc>(m: &mut Machine<S>, o: &Opts) -> Result<(), String
     m.load_script_with_uart_eol(&text, script_uart_eol(o.script_uart_crlf)).map_err(|e| format!("script: {e}"))
 }
 
+fn resolve_web_dir(o: &Opts) -> String {
+    o.web_dir.clone().unwrap_or_else(|| {
+        let exe = std::env::current_exe().unwrap();
+        let mut d = exe.parent().unwrap().to_path_buf();
+        for _ in 0..3 {
+            if d.join("web").exists() { break; }
+            d = d.parent().unwrap().to_path_buf();
+        }
+        d.join("web").to_string_lossy().to_string()
+    })
+}
+
 fn prepare<S: Soc>(m: &mut Machine<S>, o: &Opts) -> String {
     let rom_boot = S::ROM_BOOT_DEFAULT;
     let boot = o.boot.clone().unwrap_or_else(|| if rom_boot { "rom".into() } else { "app".into() });
@@ -1298,7 +1351,7 @@ fn prepare<S: Soc>(m: &mut Machine<S>, o: &Opts) -> String {
     }
     if let Some(p) = &o.regtrace { m.add_observer(Box::new(RegTrace::new(std::fs::File::create(p).expect("regtrace file"), o.regtrace_max, o.regtrace_from_pc))); }
     if let Some(port) = o.web_port {
-        let dir = o.web_dir.clone().unwrap_or_else(|| { let exe = std::env::current_exe().unwrap(); let mut d = exe.parent().unwrap().to_path_buf(); for _ in 0..3 { if d.join("web").exists() { break; } d = d.parent().unwrap().to_path_buf(); } d.join("web").to_string_lossy().to_string() });
+        let dir = resolve_web_dir(o);
         let w = esp_soc::web::WebServer::start(port, dir.clone()).expect("web server");
         if m.bus.board_ref().name() == "waveshare-esp32-s3-lcd-1.47"
             && std::path::Path::new(&dir).join("waveshare-s3-lcd147.html").is_file()
