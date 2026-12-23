@@ -1,0 +1,24 @@
+# Hardware Support Matrix — Waveshare ESP32-S3-LCD-1.47 (SKU 28317)
+
+This matrix separates **verified simulated behavior** (tested on Linux x86-64 under `esp32sim`), **unverified physical hardware behavior**, and **unsupported or deferred peripherals**.
+
+| Subsystem | Pinout / Spec | Simulated Status | Physical Hardware Verification | Notes / Limitations |
+| --- | --- | --- | --- | --- |
+| **SoC & ROM boot** | ESP32-S3, dual-core LX7 @ 240 MHz | **Verified** (M1) | Unverified on SKU 28317 unit | Uses user-supplied Espressif `esp32s3_rev0_rom.elf` (not redistributed). |
+| **Flash memory** | 16 MiB SPI (`DIO`) | **Verified** (M1, M6) | Unverified on physical part | Exact 16 MiB bounds & negative-control checks pass. |
+| **PSRAM** | 8 MiB octal (`OPI`) | **Verified** (M1) | Unverified on physical part | 7 MiB allocated endpoint sweep + 4 MiB negative control pass. |
+| **ST7789 TFT panel** | 172×320, `X=34, Y=0`, `MOSI=45`, `SCLK=40`, `CS=42`, `D/C=41`, `RST=39` | **Verified** (M2) | Panel gamma, viewing angle, SPI clock margin & exact porch/timing unverified | All 4 rotations, RGB565/BGR, `RAMCTRL` LE, partial windows, `INVON`/`INVOFF`, sleep/`DISPOFF`, reset GRAM retention, SPI3+DMA, SPI2+DMA, and bit-bang SPI verified (55,040/55,040 pixels exact). |
+| **Backlight PWM** | `GPIO 48`, active-high LEDC PWM | **Verified** (M2, M4) | Physical luminance curve & LEDC XTAL/APB clock tolerance unverified | Verified 5 kHz 12-bit at 100%, 50%, 25%, 0%. |
+| **WS2812B-0807 RGB LED** | `GPIO 38`, GRB 24-bit MSB-first, RMT | **Verified** (M3, M4) | Reset-latch timing margin, thermal/color balance & optical brightness unverified | 12 color/brightness/off/retain steps verified via RMT. |
+| **BOOT button** | `GPIO 0`, active-low strap | **Verified** (M3, M4, M4.1) | Mechanical bounce & pull-up strength unverified | Strap sampling (`0x0b` flash / `0x03` download), multi-holder arbitration, `pointercancel`, `blur`, and disconnect release verified. |
+| **RESET (`EN`)** | `EN` pin | **Verified** (M3, M4, M4.1) | RC delay & brownout behavior unverified | Distinguished from SW reset (`ESP.restart()`) and full power cycle (`power_cycle()`). Two-finger mobile `BOOT + RST` verified. |
+| **Interactive browser UI** | Local `127.0.0.1` HTTP + WebSocket | **Verified** (M4, M4.1) | N/A (host tool) | Desktop (`1280×860`) and mobile (`390×844`) verified via headless Chrome CDP. Preserves upstream `/run.html` workbench. |
+| **Wi-Fi STA / SoftAP / AP+STA** | 2.4 GHz 802.11, WPA2-PSK | **Verified (simulated air)** (M5) | **Unverified** — RF, antenna, real AP interop, regulatory & WPA2/WPA3 security require hardware | Plaintext frames wrapped as CCMP internally; single station per AP; no roaming, power save, 802.11n rates, WPA3/SAE, or PMF. |
+| **DHCP / DNS / NTP / TCP / UDP** | lwIP + host NAT / offline responder | **Verified** (M5) | Unverified on lossy/real Wi-Fi | Multicast/mDNS (`*.local`) unsupported; ICMP answered internally; unfragmented UDP > 1472 B dropped by NAT; guest→host `1473` B fragmented by lwIP and dropped by `VirtualNet::ipv4()`. |
+| **HTTP / HTTPS & TLS** | mbedTLS 2.28 (Arduino-ESP32 `2.0.17`) | **Verified** (M5, M6.1) | Hardware entropy & real-world clock/NTP edge cases unverified | Valid CA, untrusted CA rejection, and hostname mismatch rejection verified. Local IP certs require `DNS:<ip>` SAN alongside `IP:<ip>` for mbedTLS 2.28. Live Internet test verified separately. |
+| **Port forwarding (`--hostfwd`)** | Host `127.0.0.1` TCP/UDP → guest | **Verified** (M5) | N/A (host tool) | Verified for both `--wifi` NAT and `--wifi-sta` (standalone AP & AP+STA captive portal). |
+| **Persistent flash & NVS** | `--flash-store` (`WS3F0001` + CRC-32) | **Verified** (M6) | Flash wear, endurance & mid-program power cuts unverified | Atomic tmp+fsync+rename, `0700`/`0600` perms, `flash.lock`, symlink/hardlink & `--web-dir` overlap checks, offline `--factory-reset` (MD5-verified NVS erase only) and `--erase-flash`. `SIGKILL` loses unsaved writes since last snapshot. |
+| **OTA updates & rollback** | `HTTPClient`+`Update` & `esp_https_ota` | **Verified** (M6.1) | Power loss mid-flash & flash wear unverified | A→B HTTP/HTTPS, confirm, explicit reject rollback, unconfirmed reboot rollback, interrupted/truncated/corrupt rejection, TLS CA/hostname rejection, and NVS preservation verified. Signed images, secure boot, eFuse anti-rollback & ArduinoOTA push unsupported. |
+| **MicroSD / SDMMC** | On-board TF card slot | **Unsupported / deferred** | Unverified | Out of scope for this release candidate. |
+| **Bluetooth / BLE** | ESP32-S3 BLE 5.0 | **Unsupported / deferred** | Unverified | Out of scope for Waveshare board qualification. |
+| **USB Serial / JTAG / MSC** | Native USB Type-A plug | **Partial / unverified** | Unverified | Firmware boots via UART0 console; USB CDC/MSC board-specific validation deferred. |
